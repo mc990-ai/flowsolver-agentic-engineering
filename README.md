@@ -6,6 +6,8 @@
 >
 > This is a proof of concept for one material (PP GF30) and one operating point (270 °C melt, 45 °C mold), and it covers the fill time only. I have closed the project for now; it could be continued with data for further materials and operating points. The rest of this README is in German.
 
+<br>
+
 ![Teil 00010262: Füllbild von Moldflow, Füllbild des FlowSolvers und Unterschied der beiden](bilder/beispiel.png)
 
 *Beispielsimulation aus dem Entwicklungsdatensatz (Teil 00010262)*
