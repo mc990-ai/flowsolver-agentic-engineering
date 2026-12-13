@@ -2,15 +2,17 @@
 
 > **English summary.** FlowSolver is an open, physics-based solver that computes the fill time at every node of an injection-molded part. It is measured against Moldflow simulations from two public datasets of the University of Augsburg. On 123 parts that were never used during development, its fill times deviate from Moldflow by 1.93 % of the total fill time on average, and 97.6 % of the nodes are within 10 %.
 >
-> The solver code was created in agentic LLM loops: nine semi-automatic rounds, then an automatic loop, followed by one final run with a targeted task. Every version was measured with the same comparison function, which was fixed at the start and is verified by a checksum on every run. The solver was developed on 100 parts; the test parts stayed sealed until the end. A gap in the harness's check of the solver code was found during code review. It was closed afterwards and the measurements were rechecked and reverified. No version of the solver had used the gap.
+> The solver code was created in agentic LLM loops: nine semi-automatic rounds, then an automatic loop, followed by one final run with a targeted task. Every version was measured with the same comparison function, which was fixed at the start and is verified by a checksum on every run. The solver was developed on 100 parts; the test parts stayed sealed until the end. A gap in the harness's code check was found during review and closed; all measurements were rechecked and reverified. No version of the solver had used it.
 >
 > This is a proof of concept for one material (PP GF30) and one operating point (270 °C melt, 45 °C mold), and it covers the fill time only. I have closed the project for now; it could be continued with data for further materials and operating points. The rest of this README is in German.
-
-Ein offener, physikbasierter Löser, der für Spritzgussteile die Füllzeit an jedem Knoten berechnet und dafür an Moldflow-Simulationen gemessen wird. Er gilt für ein Material (PP GF30) und einen Betriebspunkt (270 °C Schmelze, 45 °C Werkzeug); Material und Temperaturen stehen fest im Code (siehe [Grenzen](#grenzen)).
 
 ![Teil 00010262: Füllbild von Moldflow, Füllbild des FlowSolvers und Unterschied der beiden](bilder/beispiel.png)
 
 *Beispielsimulation aus dem Entwicklungsdatensatz (Teil 00010262)*
+
+---
+
+Ein offener, physikbasierter Löser, der für Spritzgussteile die Füllzeit an jedem Knoten berechnet und dafür an Moldflow-Simulationen gemessen wird. Er gilt für ein Material (PP GF30) und einen Betriebspunkt (270 °C Schmelze, 45 °C Werkzeug); Material und Temperaturen stehen fest im Code (siehe [Grenzen](#grenzen)).
 
 ## Ergebnis auf einen Blick
 
