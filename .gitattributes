@@ -1,0 +1,2 @@
+# Prüfsumme der Messfunktion hängt an den Windows-Zeilenenden: Datei byte-genau lassen
+vergleich.py -text
