@@ -1,0 +1,538 @@
+I'm planning the iteration next: I have up to 12 analysis calls at 600s each, and since a solver run takes 40-160s per part, each call fits about 3-5 runs. The plan from Iteration 2 is to compare the variant without the lock against the one with it on 00010912, printing fr_n, b_n, and d_n. After that I'll look at the near-gate area, checking where the strand nodes sit in 00010789 and 00010392 for the gain case, and in 00010432 as well.
+
+Next I'm going to check how the daten module is put together, since I don't yet know how it works. I'll explore its main functions with one analysis call.
+
+
+
+I'm going to guess at how the API works and try a few calls to see what it actually does.
+
+
+
+Failed calls don't seem to count toward the limit, since this is still analysis 1 of 12, which is good. Next I'm going to explore the lade, ergebnis, and code parts.
+
+
+
+I've got a way to pull the best state's solver time via the result accessor, and a separate call to run a variant. Next I'm working through the main investigation steps 1 to 3 and deciding what this iteration should establish. The budget is tight: about 10 analyses left at 600 seconds each, with solver runs of roughly 40 to 160 seconds per part, so I can afford only a handful of runs per analysis and need to choose them carefully.
+
+I'm weighing the gate-cavity data: without the lock, three of the cases improve while two get worse, so the strand near the gate helps some geometries and hurts others. My working guess is that the gate node sits on an edge and the strand is too thin there, and I want to find what separates the two groups.
+
+I'm looking at why the strand without the lock hurts two of the cases. The gate-cavity result suggests a thin strand near the gate helps some geometries and hurts others, and I'm considering a variant with the lock disabled to see the intermediate values.
+
+I'm planning to rerun the two harmed cases without the lock and export the per-node fill values, then compare where the error shows up near the gate against the best state.
+
+I'm now thinking about how the gate node behaves when the strand is allowed to grow without the lock: the inlet starts with its own height, and each new node takes a capped value from its filled neighbors. That fits the earlier picture, where a thick region near the gate produces a strand and a thinner one fills more like a hemisphere.
+
+I'm following the idea that a gate node on an edge would start with a small height, so the strand grows wherever the local thickness outpaces the upstream value, and the radial flow from the gate would carry the upstream direction outward and block flow along the wall.
+
+I'm checking the thickness values near the gate to see whether a plate with the gate on its face would get a strand at all, since the node height there should roughly match the plate thickness. If the gate sits on an edge, the node height is smaller and the strand becomes more likely, so I'd like the bounding box, thickness distribution, and gate node height for these parts before running anything.
+
+I'm going to check whether the strand criterion can be made to work for all five cases, since getting it right for the two harmed parts would cut the weak-case average noticeably. I'll write the modified source to return the intermediate arrays, and I'm testing whether the solver call accepts a dict return.
+
+I'm looking at how the solver output will be returned, with intermediate arrays packed into a dictionary alongside the fill times and gate values. Next I want to check whether the call accepts that return type, then run it on the two harmed parts without the lock and compare the per-node errors against the best state.
+
+I'm binning the per-node errors by distance from the gate and by fill-time strand values to see where the harm occurs, comparing against the best-state baseline first to confirm the 3.43 figure.
+
+
+
+I'm noting that the run is much faster this time, about 141 seconds for both, and the fade-enabled numbers come out lower, 4.14 and 3.76, than the earlier ones that had neither the lock nor the fade. I'm now checking the gate radius for one of the cases, where R_g = 15.2 mm doesn't match the start node height of 3 mm or the median of 2.9 mm.
+
+I'm checking the thick mass beside the gate: the part is 18×44×43 mm, so the gate sits in a 3 mm wall next to a 15 mm region. The strand nodes in that region run later with the strand and earlier without it, and within the near-gate zone the best solution fills about 2.9 points too early, so I want a spatial picture of where the filling diverges from Moldflow.
+
+I'm going to map 00010042 next: two rails, a 152×68×17 mm bounding box, median thickness 8.3 mm, gate height 4.65 mm, with the largest errors sitting at 1–3 gate radii. For 00010432 I'd project the geometry onto its y–z plane and print per-cell thickness, reference fill time, and error as ASCII grids, taking the node thicknesses from the solver's thickness function.
+
+I'm planning to print coarse ASCII maps of the part for each view, marking each cell's thickness, fill-time decile, and error sign.
+
+
+
+I'm picturing the part as a thick central body, about 15 mm at its deepest, with the gate sitting on the edge of that body on the x-high surface. Its coordinates put it near the outer x face, at y 6.1 and z 12.6, so I'm tracing how the melt would move outward from there in the Moldflow fill.
+
+Now I'm comparing the solver's fill timing against Moldflow's at the far side of the thick section. Moldflow reaches the centre through the thickness faster than the solver does, while spreading along the gate-side wall more slowly, which points to the gate-normal strand effect.
+
+I'm checking where the Moldflow fill lands in the thick section: it reaches the far-side centre at decile 2–3, while the solver spreads more evenly. The errors show the solver running late through the thickness and early along the gate-side wall, which fits the gate-normal strand effect.
+
+Now I'm weighing the left-right asymmetry in slab 0: the solver runs late on the left and centre but early on the right, near the gate. That suggests Moldflow pushes melt through the thick body toward the left faster than the solver does, while the solver sends too much into the thin gate-side walls.
+
+I'm now reasoning about the flow physics: a duct-flow conductance model based on the smallest dimension doesn't fit here, since melt from a point gate spreads three-dimensionally through the thick block with a moving free surface, so the resistance of that expanding flow has to be considered instead.
+
+I'm working out that a region this size doesn't behave like a narrow duct, so the Darcy-style resistance with a 12 in the denominator overstates the pressure drop here. For a source flow spreading out from the gate, the pressure field is nearly uniform, and what resists the motion is the normal stress at the free surface instead.
+
+I'm weighing a free-surface source flow against the Darcy picture here: the partly filled thick body offers little wall resistance, and the trouble is the competition with the thin walls next to the gate, where the solver's conductance for the body may still be too high.
+
+I'm weighing the shear-thinning effect too: the thick body runs at low shear and so has high viscosity, while the thin walls run at high shear and have low viscosity, which changes how the solver splits flow between them.
+
+I'm reconsidering whether the solver's Darcy conductance, with its h²/12 factor, is too restrictive in thick, well-resolved regions that are only partly filled, since there the flow isn't a fully developed duct flow. One option I'm weighing is a Stokes-style treatment for those regions, though that looks heavy to implement, so I'm also thinking about a Brinkman-type approximation.
+
+I'm looking at the psi field as a Brinkman-style mobility: locally it acts like Darcy with a spatially varying permeability, which reproduces the Stokes duct profile for unidirectional flow. The trouble is at a point gate on a wall, where psi goes to zero and the clipped form factor makes the resistance high right there, which is why the entrance-zone and strand corrections were needed.
+
+I'm checking whether the thick-body conductance is the lever here: the last experiment bumped kel in thick resolved elements by roughly 2× and dropped the error a little, so I'm looking at whether a stronger boost would help more, and what the 00010912 result says about that.
+
+Now I'm comparing where Moldflow puts the fill in slab 2 at an early time step: its "0" region stretches roughly 9 mm sideways from the gate, which the solver doesn't match, so I'm questioning whether the strand direction or width at the gate is off.
+
+I'm checking the slab 2 error map now: the solver runs too early across the upper right part of the thick body and the thin walls beyond it. In the lower stem, though, it's running late, and slab 0 shows the opposite pattern there.
+
+I'm noticing the lower stem behaves differently: on the gate side the solver fills late, while on the far side it fills early, even though the thick body centre is filling late on that far side. That contradicts the simple story that melt is being pushed too fast through the body to the far side, so the explanation has to come from somewhere else.
+
+I'm stuck trying to read the fill pattern from these ASCII slab maps, since the 3D geometry doesn't come through clearly. Instead of chasing part-specific details, I want to find a general physical gap, and the task hints that a flat-gap resistance law may not hold for this kind of cavity. Given the limited budget left, I'm leaning toward the unlocked-strand approach, which gave a large gain on one part earlier.
+
+I'm checking whether the losses on 00010432 and 00010042 come from the same strand change, since the unlocked version without fade gave the larger errors there. The table shows the nodes with a strand fraction above 0.5 going from an error of 4.37 to 7.34, so that is where the harm seems to sit.
+
+Now I'm looking at why the strand hurts 00010432: the strand nodes fill later, holding the melt back in the body. The solver is already too late there, so the strand's reduced cross-conductivity is pushing the error in the wrong direction. Near the gate the strand direction is roughly radial, so it's probably just adding to that throttling.
+
+I'm looking at how the gate sits near the edge of the thick body, since a point gate would push melt straight into the body along its normal. The gate node's thickness of 2.8 mm suggests a nearby wall, so the jet-style spreading I'd expect from a thick region may not be getting modeled at this location.
+
+I'm checking where Moldflow puts the early fill near the gate: the cells right beside the gate fill later than the centre of the thick body, so there's no straight jet running out through the gate. The fill looks more like it expands outward from the body's middle, and I'm picturing a roughly spherical front rather than a channel aimed at the far side.
+
+I'm reading the Moldflow bubble as roughly spherical around the body's centre rather than a jet from the gate, reaching about 14 to 18 mm through the thickness by 20 to 30 percent of fill time. Along the gate-side wall its lateral spread looks slower, about 12 mm to the left in slab 2 at the second decile, which I'm guessing is wall drag slowing the spread there.
+
+I'm now thinking about the wall-adhesion term, which scales with psi, and the gate zone. The gate zone is tiny here because the gate node's thickness of 3 mm is underestimated at the body edge, and if it were sized from the body's thickness the bulk would get favoured.
+
+I'm considering whether the gate zone should be sized from the largest thickness of the nodes the gate's ball covers, rather than from the gate node's own thickness. For a gate on a flat plate face those two are the same, so nothing changes there; at the edge of a thick body it would enlarge the zone and favour the bulk. I'd test that quickly, since the zone currently uses h_node[start] for both the kern and the taper.
+
+I'm considering whether the gate zone should be sized from the largest thickness under the gate ball, around 17 mm here, instead of the gate node's own 4.65 mm, since the latter is the same underestimate that hurts 00010042. I'm also wondering whether the strand lock could go if the dynamic strand started from sensible values, since at a point gate the width starts at zero and would take a long path to reach full strand.
+
+I'm asking why the lock helps 00010789 and 00010392 but not 00010912, which gains about 1.3 despite the cube sitting 46 mm from the gate. The 19 mm block at the gate might explain it, if the lock region reaches further than the cube does.
+
+I'm now thinking the gate's strand behaviour depends on its geometry: the gate thickness, the largest nearby thickness, and the direction along the gate normal. I want to compare how far Moldflow's front reaches along that normal versus sideways near the gate, since that should explain why the strand helps on some parts and hurts on others.
+
+I'm going to compute, for all 13 parts, the gate normal and the early-fill extents from the Moldflow times: the depth along the normal, the lateral radius, and an equivalent hemisphere radius. That will show whether Moldflow's fill is jet-like, hemispherical, or confined, and how it compares with the best solver result.
+
+I'm switching the summary to the 90th percentile of the extents for robustness, and I'm also going to print the gate-related sizes: the gate node's thickness, the largest nearby thickness, and how far the free strand runs along the normal before the opposite wall.
+
+
+
+I'm comparing Moldflow's early-fill results with the solver at several gates, where the depth along the gate normal is larger than the hemisphere radius and the fill looks jet-like.
+
+I'm checking the solver's gate zones against Moldflow's jet depths, and the solver comes out too weak at the gates where free depth is large but the local thickness is small. That suggests the gate zone should scale with the free depth along the gate normal rather than with the thickness at the gate node.
+
+I'm working out the gate-zone geometry: a point source at a no-slip wall gives a cos²θ flux distribution, which yields a depth-to-half-width ratio of about 1.75. That lines up with Moldflow's observed 1.7 to 2.2, as long as the bubble doesn't reach another wall.
+
+I'm now weighing how to set the gate zone's extent in general: the cos²θ point-source flow from a gate on a no-slip wall holds until the front meets the opposite wall, so the zone should reach out to a fraction of the free depth along the gate normal. For plate gates that free depth equals the local thickness, so nothing changes there, but at gates like 00010432 the zone would grow well beyond the 2.8 radius it has now.
+
+I'm checking the gate zone against the two side-wall cases, and the tensor still pushes flow along the gate normal there. Then I'm looking at 00010042, where the free depth along the normal is only about 4.5 mm, and the solver comes out deeper than Moldflow at the 2% point, so the zone size may need a cap there.
+
+I'm checking the smaller parts next, 00010789 and 00010392, where the gate shows no jet. For those two, the dynamic strand lowered the errors noticeably, and I'm now wondering why, given that there's a thicker mass beside the thin plate at the gate.
+
+I'm weighing whether the dynamic strand should apply at all: it seems to help the thick masses next to a thin gate plate, where it delays their fill, but it hurts where the gate sits directly on a thick body. That points to a narrower lock, applied only inside the gate's own cavity, with the gate jet handling the fill there instead.
+
+I'm weighing a narrower lock for the dynamic strand, since the current radius would reach 10–15 mm around the gate at 00010392 and switch the strand off in the thick masses there. I'm considering tying the lock radius to the free depth along the gate normal instead, so it only covers the region where the gate jet is active.
+
+I'm checking whether the dynamic strand's lock should cover the same 17 to 26 mm band around the gate at 00010042, since the harm seems to come from strand activity inside that radius, and the gate's own height there is only 4.6 mm.
+
+I'm planning a first experiment that sizes the gate zone from the free depth along the gate normal, capped at the local thickness, and I'll test it on the gates that show a jet.
+
+I'm now comparing the solver's solution-shape anisotropy with Moldflow's at 2%, 5% and 10% depths for 00010912, where the zone runs at full strength out to about 11 mm. The solver gives a ratio near 1.56, while Moldflow sits around 2.2, 2.06 and 1.96, so even with the full gate zone and the tensor weighting the solver stays less jet-like than the reference.
+
+I'm checking the solver's tensor weighting against the theoretical cos^(2/3) front shape, which gives a depth-to-lateral ratio near 1.75. Moldflow's roughly 2 fits a cos² profile, while the solver's 1.2 to 1.5 looks weaker, so I'm now looking at how the tensor's β=1/3 setting produces that shortfall.
+
+I'm working out why the solver's depth-to-lateral ratio falls short: a Darcy-type tensor with β=1/3 puts the lateral reach at 90° near 0.58 R, giving a theoretical ratio of about 1.73. The measured solver values at 00010912 sit around 1.4 to 1.5, below Moldflow's 2.0 to 2.2, so a smaller β such as 0.2 might close that gap.
+
+I'm settling on a concrete way to define the free depth inside the gate-zone code: scan the axis nodes close to the gate, sort them by distance along the normal, and treat a large gap between them as the free depth. The catch is that the fixed millimetre thresholds would behave badly on very small or very large parts, so I'd want those constants tied to the part's own scale.
+
+I'm working out how to derive the free depth along the gate normal: I'd march along the ray from the gate, checking the distance to the nearest boundary sample, and take the point where that distance drops to nearly zero as the opposite wall. I'd keep the scale tied to the mesh rather than using fixed millimetre thresholds.
+
+I'm weighing a mesh-relative way to find the free depth: marching along the gate normal and checking distance to boundary samples, versus reusing the existing millimetre thresholds from the strand code. The fixed-mm version would misbehave on very fine meshes of small parts, so I'm leaning toward thresholds tied to the local edge length.
+
+I'm checking whether the free-depth estimate could misfire: if the gate axis passes through an opposite wall and then hits another wall within about 2.5 mm, the estimate would come out too large. That would give the gate tensor to elements in a neighboring wall that sits within Euclidean reach, which matters once the zone grows.
+
+I'm considering whether to cap the zone radius, since on 00010432 it would reach thin walls around the body that sit within 15 mm of the gate. A thin wall should only get the gate tensor if its thickness is comparable to the distance from the gate, so I'm thinking about scaling the weight by local thickness relative to that distance.
+
+I'm working out a thickness-based criterion for the gate zone: the weight would fall off with distance relative to each element's own local thickness instead of the gate's thickness. On a flat plate this reduces to the current behavior, but in the body it would stop the zone from reaching thin walls that the gate cannot actually feed.
+
+I'm checking whether the zone weight could just depend on the local wall thickness instead of a fixed free-depth estimate. An element at distance r from the gate would get the gate tensor while r stays below the local thickness, which reduces to the current plate behavior and needs no new constant. Elements near the gate keep full weight, while thin walls at a few millimetres drop out.
+
+I'm considering scaling each element's weight by its own local wall thickness rather than the gate's, so the zone reaches as far as the element's thickness allows. On a plate this matches the current behavior, and in the body it would keep thin walls from picking up the gate tensor. I'm also weighing whether to apply that per-element weight on top of the resolution weight instead of using the averaged gate scalar.
+
+I'm considering using the larger of the gate's thickness and each element's local thickness as the zone scale, so the zone only grows and elements beside the gate with thinner local walls still get the weight.
+
+I'm weighing whether to scale the zone weight per element instead of using one averaged gate scalar, since a small resolution weight at the gate would otherwise weaken the whole zone. For plate-like gates that should leave the current behavior unchanged, so I'm going to check that before committing to it.
+
+I'm deciding how to weight the gate tensor per element: the taper should use each element's own thickness, and the result should be the larger of the old weight and the new one, so the zone only grows. Then I'll look at how the direction is set, since the solver currently uses the single gate normal for every element.
+
+I'm working through how the per-element taper and the direction should handle the body elements inside the zone, and noting that the lateral conductivity stays at β=1/3 throughout. I'm also turning to the dynamic strand lock, considering whether to tie it to the gate-zone weight instead of the R_g-based term.
+
+I'm working out how the dynamic strand lock should behave now that the gate zone is local to each element's thickness. Inside the zone I'd set the stream width to the local thickness, so the strand term stays off there, and beyond the zone it would only kick in when the cavity is thick relative to the gate.
+
+I'm checking whether the gate's lock on the dynamic strand can be replaced by the gate zone itself, so no radius constant is needed. Inside the zone the stream width would be set to the local thickness, which keeps the strand term off there, and beyond it the strand would only start when the cavity is thick relative to the gate. For the Ei parts that already rely on the lock, I'm wondering whether beyond the 8.5 mm Ei radius the strand could still start in a large cavity.
+
+I'm setting the lock threshold from the local thickness instead of R_g: nodes closer than about 0.6 of the zone scale stay fully locked, and the lock releases by about 1.0, which would also cover the Ei case. On 00010432 the body nodes are 10–14 mm thick, so they would stay locked.
+
+I'm checking whether the strand lock can be tied to the gate zone itself: with a lock that depends on each node's local thickness, a thin wall next to the gate gets released early, and the body's cross-conductivity may drop where the melt comes back in from those thin walls, which could explain what went wrong on 00010432.
+
+I'm setting up two variants to test: first extending the gate zone using the larger of the gate's and each element's thickness, with the lock left as is, then also replacing the lock with a zone-based weight. I'll run the first on the three jet cases and the second on the five weak parts, then check the good parts with whichever holds up.
+
+Still writing the zone code...
+
+Still working through the zone weighting: I'm planning to take the larger of the old gate-based weight and a new per-element taper using each element's own thickness, so the zone only grows. Then I'll restructure the condition, since the gate weight can be zero for thin gates and would skip the zone entirely.
+
+I'm checking a possible flaw in the wider gate zone: an h_e-based taper would pull in a thick boss that sits near the gate but belongs to a different wall, so it could take the gate normal wrongly. That is close to the 00010392 case, where a thick mass lies within its own thickness of the gate.
+
+I'm checking whether a wider gate zone could pull in a thick mass that belongs to a different wall, since a thickness-based taper would reach it. That would give it the gate's normal even though it isn't part of the gate's cavity, which is close to the 00010392 situation. I need a criterion that tells whether an element can actually see the gate, not just whether it lies within its own thickness of it.
+
+I'm considering a simpler test than midpoint wall distance: the free depth along the gate normal, which would show whether an element actually sees the gate through open cavity or sits behind a wall. That would keep a thick boss on a different wall from inheriting the gate's normal, and I'd check it against the 00010392 layout.
+
+I'm weighing a gate-zone radius capped by the free depth along the gate normal, so a thick mass on another wall can't inherit the gate's direction. Where the free depth is small, the zone stays as it is, and where it is large the zone grows only as far as the local thickness allows.
+
+I'm checking how to measure the free depth along the gate normal, using the boundary samples in the KD-tree to find where the ray leaves the cavity. The idea is to cap the zone's thickness by that free depth, so a thick mass on another wall doesn't take the gate's direction.
+
+I'm checking whether the free depth along the gate normal can cap the zone, since a ray from the gate that crosses a nearby side wall would exit early and give a small value. I'd test this with boundary samples and a short step along the normal, and take the average direction only from inward normals that actually face the gate's normal so side walls don't pollute it.
+
+I'm noting that the free-depth check along the gate normal can be fooled when the axis runs along a rib or wall of similar thickness, so it could report a long free depth even though the gate sits in a thin wall. The earlier _strang-style test, which looks at nodes within 1.5 mm of the axis with a gap above 2.5 mm, has already been tested on the R8 and R9 runs, so I'm weighing whether to reuse it instead of the new probe.
+
+I'm now weighing a free-depth check along the gate normal, using nodes near the axis and a gap threshold, to cap the zone so the element-height criterion can't reach a thick mass on a different wall.
+
+Still writing the helper for the free depth, and I'm planning to use it again inside the solver setup so the strand lock can read the same value.
+
+I'm working out the free depth along the gate normal, so a thick mass on another wall can't inherit the gate's direction. For the weak cases, that makes the zone unlocked at 00010392 and 00010789, slightly worse at 00010042, and bigger at 00010912, while 00010432 is only partly unlocked and I can't yet say what it will do.
+
+Going back over the gate-zone numbers, the 00010042 result is the one that worries me: the strand lock seems to hurt there, and I want to understand why before I trust it elsewhere. Without the lock, the good parts are still untested, so I'll run the variant on 00010042 next.
+
+I'm working out the free depth along the gate normal, so I can cap the gate zone and keep a thick mass on another wall from inheriting the gate's direction. With that cap, the zone and the lock only grow where the cavity is actually open in front of the gate.
+
+Still writing the helper that pulls the wall-normal direction and thickness at the gate node, starting from the same lookup as before.
+
+I'm now writing the helper that gets the wall normal at the gate node, the wall thickness there, and the free depth along that normal, using the same axis-node check as in `_strang`.
+
+I'm adding a helper that reads the wall normal, thickness, and free depth at the gate node, so the gate zone and the strand lock can share one set of values.
+
+I'm working through the anchor-point geometry now, so I'll pull the wall direction, wall thickness, and free depth into one shared helper that both the gate zone and the strand lock can use.
+
+Still writing the helper that turns the anchor's wall normal, thickness, and free depth into one shared value set, with the lock and gate zone both reading from it.
+
+I'm adding a shared helper that returns the wall direction, thickness, and free depth at the injection node, so the zone weighting and the strand lock can both use the same values.
+
+Still writing the anchor-point code, setting up the strand-lock weighting from the distance to the injection node and the local wall thickness.
+
+Still writing the anchor-geometry helper and the zone cap, with the free depth read from the same axis check.
+
+Still writing the code and keeping the name `tiefe_g_s` so it doesn't clash with the loop variable. I'll also call the same anchor helper inside `_zonen` to get the free depth, since it uses the same computation. Then I'll set up three runs and print the ASCII map for 00010042.
+
+
+
+The first version on 00010432 made things worse, rising from 3.215 to 4.01, so widening the gate zone along the normal direction isn't the fix, and my reading of that case was probably off. Front 25 also dropped from 75.7 to 70.8. For 00010042, the map now shows the gate at the bottom centre in a thin strip about four cells thick along the b
+
+I'm checking the bottom-centre gate on 00010042 and the thickness profile along the rails and bottom strip. The left side matches well, but the right rail is off: the solver fills too early in the top rows and too late in the bottom strip, even though the thickness values look similar on both sides.
+
+I'm comparing the right and left rails for 00010042: the solver fills the top rail too early, while the thin bottom strip fills too late. In the mould-flow result, the bottom strip is ahead on the right because it connects directly to the gate, so the solver may be underweighting that thin direct path against the thick body route.
+
+Reconsidering 00010432: the first version made it worse, so pushing flow through the thickness into the body is probably not what the melt does there. The solver may be filling the slab-centre region too late, and the lateral regions may be later still, though I can't tell which sub-regions got worse without a closer look.
+
+I'm checking the body region on 00010042 now: the bottom strip is thin but wide, and the thick body above it fills more volume than the strip does. The solver's error in the early phase is hard to read from the cut-off output, though the best run looks clean in the body, and I'm considering whether the V2 strand misplaces the body centre too late.
+
+I'm weighing whether the strand delay applies here: the body above the thin gate strip may fill without any strand effect, the way a normal bubble would. I'm also wondering if I have the strand direction wrong, and I'm comparing this case with the cube and the thick masses on 00010392 to see what separates them.
+
+I'm working out the strand logic here: the 4 mm gate strip feeds the 17 mm body, so the ratio puts it in the full-strand regime, with the inherited direction pointing up and radially outward. That would make the body fill as sheets rather than a jet from a small orifice.
+
+I'm comparing the axisymmetric point-source case at a wall with the slot geometry here: a 4 mm strip feeding a 17 mm body, where the flow spreads out of a planar opening rather than a round orifice.
+
+I'm checking whether a slit source at a wall gives the same angular spread as the round-orifice case, since the cos² distribution would make the front a circle tangent to the wall, with a depth-to-half-width ratio of 2 in 2D and about 1.75 in 3D. That would be the reference for the cube's bubble volume at 10% fill.
+
+I'm checking the cos²θ angular spread for a slit source: if the front is a circle tangent to the wall, the cube's bubble volume would follow from integrating that distribution, and the 10% fill depth could be compared against the 2.36 cm³ that falls out.
+
+I'm reconsidering the 00010042 case: the solver seems to underweight the thin direct path through the bottom strip compared with the thick body route. The slit-source geometry suggests the front should spread like a cos² bubble, and the dynamic strand model's β=0.05 looks far too jet-like against that reference, so I'm wondering whether the earlier tuning was forced to compensate for something else.
+
+I'm wondering whether the solver's lag at the walls comes from the numerical treatment rather than the physics: zero velocity at wall nodes could keep fronts from advancing along surfaces, which would make them look jet-like. I'll also keep in mind that the mobility clipping may be part of this, and that the earlier tuning might have been compensating for it.
+
+I'm comparing the 00010912 gate, where the solver's depth-to-lateral ratio falls short of Moldflow's, with 00010432, where the solver looks closer at 2%. The earlier widened version made that case worse, so I'm wondering whether the direction of the averaged normals near the edge is tilting things, or whether removing the wall retardation in the zone lets the lateral spread run too fast along the gate wall.
+
+I'm checking how the lateral conductivity changes inside the zone: near the gate wall it stays comparable, but in the bulk it drops by about four times, so melt is pushed deeper while lateral spread slows. I'm comparing that against Moldflow's depth-to-lateral ratio at 20% fill, which sits around 10.7 to 10.3 for this case.
+
+I'm checking whether the anisotropy stays fixed for the whole fill, since the lateral conductivity inside the zone drops to a third even after the bubble has reached the opposite wall and the flow needs to turn sideways. That would explain why the dynamic strand needs a fade, so the zone doesn't keep hampering the body once the surroundings are filled.
+
+I'm thinking the fade is the fix: let the gate-zone tensor fade once the surroundings fill, the same way the strand does. Or more cleanly, treat the gate as the start of a dynamic strand with zero initial width and the gate normal as its direction, and let that mechanism run inside the gate cavity instead of using the lock.
+
+I'm reasoning that the first gate-zone version was wrong because the anisotropy stayed fixed for the whole fill, which is why the fade matters. Rather than the lock, I'm considering treating the gate as the start of a dynamic strand, with zero initial width and the gate normal as its direction. I'll test that as a third version, setting the initial direction to the gate normal so the front spreads as a cos² bubble instead of running radially along the wall.
+
+I'm setting up the third variant: the gate becomes the start of a dynamic strand with a near-zero initial width, the lock is dropped, and the static gate zone stays as is but masks the strand inside it. The direction blend would then carry the gate normal through the body, so the front should spread as a cos² bubble rather than radially along the wall.
+
+I'm now working out the expected depth-to-lateral ratio for the β=0.05 tensor, where the anisotropy gives about 4.5 against the 1.8 to 2.2 that Moldflow shows, so β around 0.2 to 0.25 would fit better. I'm also wondering what the 00010912 cube needs in the same way.
+
+I'm weighing whether the strand model is hurting the body fill: with low cross-conductivity, melt gets diverted into the strip and rails, whereas Moldflow fills the body without that hindrance. I'm also still unsure what Moldflow's depth-to-lateral ratio looks like inside the body, since the map doesn't make the cross-direction clear.
+
+I'm weighing whether a simpler principle might explain the mismatch, such as an entry pressure loss where melt passes from a thin section into a thick one. In 00010042 the body is only a few millimetres from the gate, so it may effectively act as the gate cavity, which would matter more than any jet-like spreading.
+
+I'm going to run 00010392 with the second variant to see what the strand actually fixes there, checking whether it's the masses right by the gate or the ones further out, since the lock reaches 15 mm. I'll also check 00010789 and 00010912 with it to see whether the gains hold without the fade.
+
+I'm weighing two options for this iteration. The first is a lock based on a better criterion, which would keep the cases that benefit from it locked while releasing the others. The frei-based check keeps 00010432 locked, but it would also release 00010042, which gets worse, so I need some other signal to separate them.
+
+I'm considering whether the strand's cross-conductivity is the wrong mechanism here, since the feeder acts as the bottleneck and the thick cavity stays at nearly uniform pressure, so the bubble's growth inside it is set by the feeder's outflow profile rather than by the strand direction.
+
+Working through the Stokes picture of a slot source into a half-space, I'm checking that a circle tangent to the wall gives a depth-to-half-width ratio of 2, and comparing that with the isotropic Darcy case where both the point and slot sources give a ratio of 1. I'm then looking at what the tensor ratio β^(-1/2) implies for β around 0.05 against the observed value.
+
+I'm working out the expected anisotropy for the two geometries. A rod feeding a cube and a slot feeding a body both seem to give β around 1/4 to 1/3, not 0.05, so the 0.05 used for 00010912 might be overfit. For 00010042 I also want to check whether the thin bottom strip acts like a wall bounding a half-space, since the gate sits one 4 mm row below the body's bottom face.
+
+I'm considering testing a moderate anisotropy of β = 0.25 instead of 0.05, on 00010042, 00010912 and 00010392, to see whether the gains survive while the harm at 00010042 drops. I'd also want to know how much of the 00010912 improvement comes from the gate block rather than the strand itself.
+
+I'm checking why the unlocked strand helps most in 00010912, where the gate sits on a 19 mm face. With the strand's initial width set to the local thickness, the gate block gets essentially no jet, so the gain must come from somewhere else in the gate region.
+
+I'm checking whether the lock range actually reaches the cube: if the 19 mm block sits at the gate and the 5 mm rod runs beyond it, the lock covers the block and part of the rod, and in the rod the locked and unlocked nodes should carry the same thickness-based width. So the lock shouldn't change anything there, which makes the 3.10 versus 4.64 gap unexplained so far.
+
+I'm checking whether the block at the gate on 00010912 explains the gap: with the lock removed, the gate-side nodes would start from their local thickness and then grow by neighbour averaging, so their width could come out smaller than the 19 mm block if the thickness there dips.
+
+I'm going to break the 00010912 gain down by region, comparing the unlocked and locked runs by distance from the gate. If the block and the rod show different error patterns, that should show whether the improvement comes from the gate block or from somewhere further out.
+
+I'm going to rerun 00010912, 00010392 and 00010789 without the lock, tracking error and fr by region, since the lock change accounts for most of the gap on 00010912. I'll print compact maps of the gate slab to see where the gains come from.
+
+I'm planning to cut the output size down by printing one map for 00010912 and only statistics tables for 00010392 and 00010789, so the run stays within the display limit.
+
+
+
+I'm noting that block J is 19 mm at the left end, with a rod of 3–4 mm across 17 columns at 2.3 mm each, about 40 mm, and then the cube at the right. Without the lock, the gain shows up only at d/Rg 2.5–4, where it falls from 8.12 to 5.08, and I'm checking whether the same strand runs through the cube at 48–79.
+
+I'm checking why the cube's |e| differs between the locked and unlocked runs when the block and rod look identical. Since the fade is on and the only variable is wg within 28.8 mm, the change must be reaching the cube through the propagated b, d and fr values, so I'm going to look at how the code blends them.
+
+I'm checking the block-to-rod transition, where the lock should leave b at about 3.9 on both sides, and the direction blend looks identical too. Since the fallback and initial state match as well, I'm now wondering whether the measured best of 4.40 was computed differently from what the current code path produces.
+
+I'm checking the far-field lock formula: wg should be 1 beyond 1.5·R_g, and since the cube sits at 48+ mm with R_g at 19.2 mm, it should be fully unlocked there. That would leave the upstream rod nodes between 19 and 29 mm as the only place the two runs can differ, with the rod's b sitting slightly below h in the unlocked case.
+
+I'm checking whether the unlocked run's error pattern tilts off-axis, with the top rows showing late errors and the bottom rows early ones at the far end. If the strand veers downward without the lock, that would explain why the cube's |e| differs even though the block and rod match.
+
+I'm wondering whether the unlocked run's error pattern leans to one side, since the top and bottom rows of the cube's error map differ even though the reference temperature is symmetric. If the strand drifts off-axis, the unlocked solver could land on a lower error partly by chance, so the direction inherited from upstream through the rod deserves a closer look.
+
+I'm working through whether the unlocked run's error pattern tilts downward, since the upstream difference might be reaching the cube through a small directional shift. The cube's result seems to depend on tiny upstream changes, which would make the 5.36 to 4.40 gain for 00010912 fragile and possibly an instability rather than a genuine improvement.
+
+Now I'm checking the cube's error map along the axis, where the jet reaches across the cube around decile 5 and the far wall by 6–7, before the error spreads radially outward.
+
+I'm estimating how much of the cube a jet of this width would fill at the moment it reaches the far wall. A cos² bubble would already hold about 70% of the cube by then, but the simulation's jet crosses in only 10–15% of the fill time, so it must be much narrower, around 5–6 mm in radius.
+
+I'm picturing the jet as a free extrudate rather than a bubble pinned to the entry wall: the fluid leaves the rod as a rigid plug that crosses the cube and only then spreads radially, which fits the narrow strand in the error map without needing inertia.
+
+I'm looking at why the strand would stay narrow: with no wall contact at the entry, nothing pushes the melt sideways, so the jet crosses the cube as a free plug and only fills outward once it meets the far wall.
+
+I'm picturing the 4 mm strip from the gate as a sheet that enters the thicker body and keeps its thin profile, so it should cover the body's height quickly, since a thin channel pushes the melt at high speed.
+
+I'm checking whether the melt in the gate slab, where the thin sheet should be filling the body's c-direction outward, is actually the early region in the solver, since the V2 pattern shows late fill there. The suspicion is that the Darcy-style resistance in the strand region is slowing the sheet down, even though the thickness of 17 mm should keep that resistance low. I'm now looking at where the melt is going instead, toward the bottom left and right strips, to see what the temperature map of the gate slab says about the sheet.
+
+I'm checking whether the body's fill is really a free sheet from the gate: the '0' zone spans about 42 mm laterally in the strip but only about 20 mm up into the body, and the top of the body isn't reached until decile 6–7. A sheet that jetted straight up would have reached the top early, so that picture doesn't hold here.
+
+I'm checking whether the sheet from the 4 mm strip stays free once it enters the body: a free extrudate should move at the strip velocity, but MF shows the body filling slowly and bulk-like instead. So the question is why the sheet doesn't hold its shape here when the cube's strand does.
+
+I'm checking whether the strip is flush with one face of the body: if it is, the sheet would slide along that wall, and a wall-attached layer gets sheared rather than jetting free. The cube's rod enters at a face centre with nothing touching it, which is why it behaves as a free strand; the slab 0 pattern would fit the strip sitting against the body face.
+
+I'm working out whether a strand can stay narrow at all when the feeder sits flush against a cavity wall. A layer of thickness b pressed against a no-slip wall can't slide freely, so it would shear, slow down and spread away from the wall, which looks bulk-like rather than jetted. The open question is how the current strand criterion, based on the local ball thickness at each node, treats nodes near a wall inside a thick body.
+
+I'm considering whether the strand criterion should use the distance to the nearest wall instead of the local ball thickness, since a node sitting near a wall inside a thick body currently reads as a free strand even though it is wall-attached. Tying the strand factor to twice the wall distance relative to the strand width would handle nodes at the feeder's mouth, where the edge nodes sit right against the entry face.
+
+I'm weighing whether the wall distance should only count walls parallel to the strand, since the entry face is perpendicular and would wrongly kill the strand right at the mouth. One option is to measure just the lateral component of the nearest-wall vector relative to the strand direction, though that gets complicated.
+
+I'm considering whether to query the k nearest boundary samples for each node and take the minimum lateral wall distance, since a side wall just past the entry face would otherwise be missed. That would need the neighbour indices precomputed once and the lateral test evaluated as each node fills, which is heavier but workable.
+
+I'm considering probing laterally from each node rather than relying on the nearest boundary samples, since the closest wall at the mouth could be the entry face behind it and hide a side wall. A few sample points offset perpendicular to the strand direction at about one stream width would catch a flush side wall even where the entry face is nearest.
+
+I'm weighing a probe-based test for wall proximity, since an inside/outside check via the nearest node is fuzzy at the boundary, and I'm now considering whether a wall-distance gradient from the stored nearest-wall distances would give a cleaner signal.
+
+I'm now working through the mouth region: the criterion uses the node's largest centred ball, so it treats the stretch within about 0.6–0.75 of the stream width from the entry wall as non-strand, which would give a small die-swell there before the flow settles into a strand.
+
+I'm weighing a combined test: a node counts as a strand only if its local thickness relative to the stream width passes the usual threshold and it isn't attached to a wall running alongside the jet. The open part is how to measure "attached" at the mouth without also killing the strand right where the entry face is nearest.
+
+I'm checking whether the nearest-wall test can tell a side wall from the entry face at the mouth, since for nodes within about a stream width of a flush side wall, the side wall might be the closer one.
+
+I'm checking the stream nodes against the flush side wall: their nearest wall is mostly that lateral face, so they'd be flagged as attached. For the centred rod, the mouth edge is the nearest wall for nodes on the axis, and its lateral offset outweighs the axial one, so the lateral test would catch it too.
+
+I'm weighing a lateral-clearance test against the nearest wall, but the mouth edge muddies it, since its normal is mixed between the rod wall and the entry face. I'm now looking at a different check: whether the stream stays centred in the cavity, using the wall-distance field, where free strand nodes should have that distance grow along the flow.
+
+I'm weighing whether the wall-distance field can separate a strand that is attached to a side wall from one that sits free in the cavity, since a node's largest centred ball shrinks near any wall. Comparing that ball's size with the stream width at each node might flag the nodes that are sliding along a wall.
+
+I'm considering whether the wall-distance field can tell a stream attached to a side wall from one running free, since for nodes near the mouth the distance stays small either way. Looking at the cube, a node on the axis at axial distance s from the entry face has a wall distance of roughly min(s, 9.5, 19−s), so the measure only starts to separate the two cases once s grows past the mouth.
+
+I'm considering whether the wall-distance gradient can separate a lateral wall from the entry or target face, since the gradient of the distance field points away from the nearest wall and its component along the strand direction tells me which kind of wall it is. Near the mouth, a node on the axis should show a gradient that is partly axial, so I'd need to check whether that mixing is enough to tell it apart from a flush side wall.
+
+I'm checking the mouth-edge case numerically: a node on the axis about 1 mm from the entry face sits 2.7 mm from the mouth edge, so the wall is lateral there and the fill fraction comes out around 0.7. Past about 2 mm the distance grows enough that the node counts as free strand. The open question is the axis itself, where the wall-distance gradient averages out to near zero.
+
+I'm defining a lateral wall distance from the wall-distance field and its gradient: the wall's distance divided by the sine of its angle to the strand direction, so a wall directly ahead or behind counts as infinitely far.
+
+I'm working out a lateral wall distance from the wall-distance field: dividing the distance by the sine of the angle to the strand direction, with a small floor so it never divides by zero. The reasoning is that the medial axis is where the gradient vanishes, so there the lateral distance should blow up and the node counts as free, while the height criterion already handles it.
+
+I'm testing whether the strip is flush against the body wall at c=0 or centred, since a flush wall would make the lateral distance about c and leave roughly half the sheet counting as strand.
+
+I'm checking the 00010042 geometry along the c-direction: the c-range of the strip nodes at the bottom versus the body nodes. Then I'll map the reference thickness over height and c on a cross-section through the gate to see whether the body carries a sheet jet at all.
+
+I'm now comparing the 00010392 case: the no-lock gain is small, and the strand nodes actually got worse in |e|, while the improvement sits in the non-strand nodes because less melt reaches the masses early. The error map shows a large band of nodes in the middle columns where the solver is more than 6 points late, while the reference flows rightward along the plate, and the solver seems to send its melt to the thick left-side masses instead.
+
+I'm comparing the thick left masses against the thin plate to the right: the solver seems to route too much melt into the masses and too little along the plate, where the error is +2.2 points. The same pattern shows up in 00010789 and 00010042, so three of the five weak parts look like thin areas filling too late while the thick ones fill early.
+
+I'm now reading the solver's error pattern as a thin-versus-thick allocation problem: the solver seems to push too much melt into the thick side masses and too little along the thin plate, which fits the same shape in three of the five weak parts. I'm considering what physics could cause that, since without shear-thinning the thin regions would lose their advantage, which doesn't obviously explain the pattern yet.
+
+I'm testing whether shear thinning is what drives the thick-versus-thin split: thin regions should thin out and fill faster, yet removing it at a fixed 500/s made the part better, which doesn't fit yet. I'm still unsure how the thick masses' higher viscosity at low shear changes the fill order, and I'm weighing which measurement would settle it within the few analyses I have left.
+
+I'm weighing a plain "no lock" run against the weak-part mean: it lowers the average, but two parts get noticeably worse, and I can't see the good parts yet. A principled wall-attachment criterion (fi_wand) might address the stream-on-wall cases more directly, so I'm deciding which of the two to test first.
+
+I'm now looking at where the no-lock harm in 00010432 actually falls: the strand nodes, which got noticeably worse, sit near the gate. Wall-attachment should handle the nodes whose flow runs along the wall, while those pointing straight into the body would still count as strand.
+
+I'm checking whether a radial flow from the gate actually counts as a free strand: if the stream fans out into the body, its width grows about as fast as its distance from the gate, so the height-to-width ratio would drop below the strand threshold after a short distance.
+
+I'm considering whether the stream width should grow with the divergence of the flow direction, since a radially spreading flow from the gate would widen about as fast as its distance from the gate. For a parallel strand that divergence is zero, so the growth vanishes. Fixing the width near the gate to the wall-thickness value, as the lock does, would avoid the strand treatment in the cavity, but the frozen direction field makes a proper divergence term hard to carry along.
+
+I'm checking whether the 00010042 strip is flush against the body wall, since a flush strip means the lock radius of about 4.6 mm leaves the body unlocked and the strip's width carries into it as a strand. If that holds, a wall-attachment criterion would be needed to cancel the strand in the body.
+
+I'm going to check the 00010042 geometry along c and look for a sheet jet, and also see whether the streams entering the masses in 00010392 are attached to the walls. Then I'll run the wall-attachment test on the five weak parts.
+
+I'm now writing the wall-distance gradient for each element and node, starting with the per-element gradient and then averaging it onto the nodes, so the wall-attachment check can use it in the update.
+
+Still writing the wall-attachment update...
+
+Still writing the wall-attachment update...
+
+I'm checking the cube in 00010912 next: near the entry and at the axis the wall-attachment term should leave the stream free, and the off-axis nodes at lateral offsets of a few mm should still clear the strand threshold, so the cube should be mostly unaffected.
+
+I'm weighing three variants for the gate: keeping the current lock, dropping it, or using a height-based lock, each paired with the wall-attachment term. The gate is the main question, since without the lock the cavity nodes into the body would look like a free strand. I'll decide which variant to run before spending the remaining budget.
+
+I'm comparing the gate block in 00010912 against the jet shape MF shows there, where the solver runs too early near the gate and too late further out.
+
+I'm thinking about what the gate jet should look like: MF seems to push a jet along the gate normal, and the Ei-style model uses a fixed width of 8.5 mm, which doesn't match the ~3.8 mm lateral extent MF shows for this part. I can't derive the right initial width for the gate strand directly from these numbers.
+
+I'm settling on a variant that swaps the fixed lock for a height-based one, so the gate bubble stays locked the way it is now and the body is handled by a wall-attachment term. That should remove the harm in 00010432 without losing the gain elsewhere, and I'll test it on the five weak parts.
+
+I'm planning a variant where the gate lock is replaced by a height-based lock and a wall-attachment term handles the body, and I'll test it on all five weak parts, since the lock only needs to cover the gate bubble.
+
+Still writing the wall-attachment code...
+
+Still writing the wall-attachment code...
+
+Still writing the wall-attachment variant...
+
+I'm setting up the last variant so the code can print the c-ranges of the 00010042 strip against the body, to check whether the strip is flush with the wall.
+
+
+
+I'm comparing the W3 results against the best ones: 00010042 and 00010432 barely changed, and 00010912 came out at exactly 4.402, which looks suspicious given its strand count and the hz lock setting.
+
+I'm checking whether the identical 4.402 could come from the lock range or the wall criterion, and noticing that the no-lock run and the locked run give the same block errors. That makes me suspect the difference lies in how the block-to-rod transition is computed, so I'll look more closely at where the two runs split.
+
+I'm checking whether partial strands inside the block, where the head-to-b ratio drifts above 1.2 as b gets pulled down by lower-h regions, could be what shifts the block errors slightly even though they match to two decimals.
+
+I'm now checking whether the identical block errors mean the block flow matches exactly, so the difference must come from the cube or the rod. Since the solver is deterministic, I'm suspecting partial strands in the 19–29 mm rod section, where the no-lock run can produce nonzero fraction values that the lock range would suppress.
+
+I'm reconsidering the 3.12 result: the cube filling may be a symmetry-breaking process, so a small asymmetry could decide where the melt spreads first. The lower mean error in the no-lock run might then reflect a different asymmetric pattern rather than more correct physics, which I still need to check against the cube errors.
+
+I'm now thinking the solver's cube filling runs too early at the entry-side corners and too late at the far end, which is the opposite of what the reference pattern shows. I suspect the jet isn't reaching the far end fast enough, or the spreading starts from the entry side before the strand feeds the far end.
+
+I'm now working through the possibility that the solver fills the cube near the mouth more than at the far end, since the pressure is highest at the entry and the strand's lateral spread is weak. That would explain why the entry-side corners fill early while the far end lags.
+
+I'm weighing whether the solver's cube filling leans toward the entry side because the Darcy conductivity is high enough that radial spreading stays weak while the axial column carries most of the flow.
+
+I'm estimating the ratio of axial to radial flow resistance in an isotropic Darcy model, which comes out around 32, so the axial path dominates and the entry side gets favored. With the strand's lateral conductivity cut to 5 percent, the ratio drops to about 1.6, which is more uniform but still tilted toward the entry, with the fade adding to that. I'm also noting that a free Stokes column doesn't behave like Darcy flow at all.
+
+I'm working out the axial versus radial conductivity inside the free strand. Since there's no wall friction on a free surface, the Darcy-style resistance along the strand should be much lower than the isotropic estimate. I'm considering raising the conductivity along the strand direction rather than lowering it laterally, like I tried in the earlier iteration, though that run used the wrong parts and didn't check the wall condition.
+
+I'm settling on the idea that the strand should get high conductivity along its axis, since a free column has no wall friction, so the cube should fill evenly. Lateral conductivity can stay low to keep the strand narrow, and the W3 wall criterion means fewer strand nodes, so the earlier 6.30 result may not come back. The remaining worry is that the strand tensor fades once the surroundings fill, which would bring the isotropic bias back.
+
+I'm weighing whether Darcy's law overstates the resistance inside the thick cube, since the cube's central flow behaves more like a fully developed duct flow than a free column. That would make the pressure nearly uniform along the cavity, so the solver's entry-side bias is probably a modelling artefact rather than real physics.
+
+I'm working out how the column would behave if it were treated as a free strand, where axial flow is plug-like and the pressure stays roughly uniform, so I'm considering a high conductivity along the strand axis only while it's active.
+
+I'm now writing the axial-boost variant, where the strand tensor gets a large conductivity along its direction so the flow can spread evenly once the jet reaches the far wall. I'm working out how to fold that into the element stiffness so the lateral part stays at the reduced value.
+
+I'm settling on a value for the axial conductivity factor γ: since a free strand has no wall friction, I'd like it very large, so I'm picking γ = 1/β (about 20) to get a strong anisotropy ratio without making the system badly conditioned.
+
+I'm adding a damping factor of 20 for the axial conductivity, since a free strand has no wall friction. Then I'm wondering whether the fade still applies, and I'm thinking the fade should hold only while the neighbourhood around the strand is still partly unfilled.
+
+I'm settling on the radial expansion as the remaining issue: the strand tensor stays active while the surrounding cube fills, so lateral flow through those elements is throttled to the reduced value. Since the cube is the final region the melt has to reach, nothing else competes with that radial path, so the throttling matters only for how quickly the cube fills.
+
+I'm planning four more runs: W4 with an axial factor of 20 on 00010912, a variant at 5, and one each on 00010042 and 00010392, since those have strand nodes. After that I'll decide which variant to keep and check the remaining good parts.
+
+I'm checking the wall criterion against 00010789, where the no-lock run had 687 strand nodes but the W3 run has none. That makes me wonder whether the criterion is simply too strict for a mass of that height fed by a thin plate, since the strand's centre sits far enough from the walls to fail the 2·d/b test.
+
+I'm checking 00010789 and 00010392 against the no-lock runs: the gains there may come from strand nodes my wall criterion rejects, or from the lock change. For 00010789 the W3 result matches the best exactly, with no strand nodes left.
+
+I'm now thinking the mass is a sink at near-zero pressure, so it draws melt in proportion to how accessible its mouth is from the thin plate, and that could explain the early filling without any strand involved.
+
+I'm comparing the mass against the solver's behaviour: in both models the mass acts as a sink at near-zero pressure, but the solver must be drawing more melt into it than the reference does, since the thick nodes fill about 1.8 earlier on average. That would mean either the solver's pressure at the mouth is lower, or the reference includes a real resistance for melt spreading into a large cavity from a thin gap.
+
+I'm working through why the solver fills the thick masses too early: the mass acts as a sink at near-zero pressure, and the flow entering it from the thin plate may carry an entry resistance that the solver leaves out, since a slit-like mouth would add a pressure loss proportional to viscosity and the flow rate through the gap.
+
+I'm checking whether the mouth of the thick mass adds an entry loss: for a slit-like opening, the pressure drop adds an equivalent plate length of roughly one to one and a half times the gap width, since the mass-side viscosity is higher at low shear. Over a 10 to 20 mm plate path, that could divert 20 to 30 percent of the early flux, which might account for part of the early-filling bias.
+
+I'm working out whether the mouth of the thick mass adds an entry loss the solver leaves out: a slit-like expansion from the thin plate into a large cavity, where the Stokes resistance scales with the stream width rather than the cavity thickness.
+
+I'm settling on the idea that the flow can't use the full plate thickness right after an expansion, so the effective conductivity should use the widening stream width rather than the cavity thickness, growing at a finite angle from the mouth. That's a physical resistance at the step, not a strand tensor, and it would explain the early filling in the thick masses.
+
+I'm weighing a variant where the conductivity is scaled by the squared ratio of a growing stream width to the cavity thickness, applied isotropically and kept permanently once the mass fills, since the entry loss would persist. I'm also wondering how this would combine with the existing strand tensor and its fade, which would mean two separate width fields.
+
+I'm settling on a per-area factor for the expansion effect, with the stream width growing at about one per unit path length. I'm weighing how that width should scale the local conductivity, since the flow through a thin stream in a thicker cavity only carries a fraction of the cavity's area.
+
+I'm working out the per-element factor: the stream fills only part of a thick cavity, so I'm scaling conductivity by the square of the stream-to-cavity width ratio. With the widening rate set to one, that reduction fades over roughly the first 6 mm past the mouth, and I want the equivalent extra length that produces.
+
+I'm checking the entry loss at the mouth: integrating the b³-law over the widening stream gives a plate-equivalent length of about 1.33 mm, or roughly 0.44 of the stream width, which matches the Sampson half-orifice estimate. So the expansion resistance with C=1 is physically consistent with that estimate.
+
+I'm settling on the factor: the stream's conductance scales with b³ per unit lateral length, but the solver spreads flow across the full thickness h, so a per-element (b/h)² factor would underestimate the loss. Using (b/h)³ per element should reproduce the derived expansion resistance.
+
+I'm working out the element-level factor: for the stream's lateral conductance to match b³, each element would need a (b/h)³ scaling. I'm also weighing whether the viscosity in the mass, which is high at low shear, should enter that expression, and I'm leaning toward leaving it as is, since it is already in the element conductivity.
+
+I'm considering whether the gate itself matters here: the gate pressure only affects distribution if thin walls sit close to it, as they do in 00010432, and I'm weighing whether a throttled gate region would actually change the fill pattern.
+
+I'm noting that the gate bubble, with its lock, keeps the stream-width factor at the full thickness, and that the thin-wall interplay is what matters there. I'm also considering the contraction side: melt flowing from the mass back into the thin plate should carry an entry loss similar to the expansion, but in the Darcy picture the mass conducts so well that it's small, and the b-tracking won't capture it, so I'm leaving it out for now.
+
+I'm checking the variant X targets against the per-mass results: the thick masses fed by thin walls fill too early in several runs, while the gate lock seems to protect the body near the gate. I still need to decide whether the dünne-Bereiche bias and the thickness-jump errors point to the same mechanism.
+
+I'm setting up a separate expansion field for the thick masses, with a conductivity factor that scales with the cube of the stream-to-cavity width ratio. I'm keeping the existing strand untouched and applying the gate lock only to this new field, so I can isolate its effect.
+
+I'm implementing the mass-side expansion term in code: a per-element conductivity factor of (b/h)³, with b tracked from the filled neighbours and growing by C per unit path length, while the gate-bubble lock keeps the factor at full thickness.
+
+Still writing the per-element factor code...
+
+I'm checking whether the existing empirical stufen factor, which brakes thin regions, pulls in the opposite direction from the new thick-mass term, and I'm weighing whether the two double count. I'm also considering the mouth-zone tensor from the earlier round, which may overlap with this change.
+
+I'm planning to test variant X on the five weak parts using the derived exponent of 3 with C=1, since I can't afford to tune the parameters further. If that doesn't improve things, I'd have to fall back on something else.
+
+I'm judging the fallback option: the no-lock variant gives a lower mean, but its effect on the good parts is unknown, so it isn't a principled choice. I'll test variant X on the weak parts first.
+
+
+
+I'm checking why almost no nodes end up with bx below 0.8h. The growth per graph step comes out to about one edge length, but the actual advance along the path per step is shorter than that, so the nodes overshoot quickly.
+
+I'm noticing the lateral-neighbour averaging and the smooth thin-to-thick transitions mean the growth barely acts, with only a couple of test cases shifting. The mouth conductivity swings results a lot in both directions, and the cube case looks chaotic enough to be a warning sign for the next iteration. With three analyses left, I want to settle on a measurable option that's defensible, and the strand-exclusion idea looks like the most physically consistent candidate.
+
+I'm weighing a strand-exclusion variant where the entry loss is switched off in free strand nodes, which would bring the cube case back near 4.40 and give a small mean gain. The effect is weak and rests on a tiny fraction of nodes, and the growth runs faster than the derivation assumes, so the realized loss is smaller than intended. Trying a smaller C value could amplify the effect on the two parts that respond, and with only three analyses left, six runs at two C settings would fit in one batch.
+
+I'm weighing which parts to run in the final check: five of the eight, keeping the total around 280 to 460 seconds. I'm also looking at how the growth rule behaves, since each new node's bx is capped by the mean of its already-filled neighbours plus C times their mean edge length, and the lateral neighbours filled in the same round complicate that.
+
+I'm working out the growth rule numerically: each hop adds roughly C times an edge length, but the path advances only about half to four-fifths of an edge per hop, so the effective rate is around 1.3 to 2 times C. That's a moderate distortion rather than a large one. Thickness jumps from 3 to 9 mm would take about six hops to reach, so only the first few hops' nodes would fall below 0.8h, which fits the tiny fraction I'm seeing.
+
+I'm checking whether the entry-loss region is physically meaningful here: it's only about 0.44 of the bore width in length, so the X effect stays small. The 0.19 gain on 00010392 is plausible because that case is sensitive to mass distribution early on. I'd rather not tune C lower just to force a larger effect, unless a derivation supports that value, and I'm now trying to recall the slit-flow formula to see whether the derived value is C = 1 with exponent 3.
+
+I'm checking the entry-loss derivation: the slit-flow result gives an equivalent length of about 0.42 b per side, and my growth model with C = 1 only reproduces half of that. Matching the two actually points to C ≈ 1.18, so I'm leaning toward C = 1.2 as the derived value.
+
+I'm settling the growth rule so the advance is measured along the flow direction rather than by raw edge length, which should match the derived entry loss more closely. The plan is to average each filled neighbour's projected step onto the local flow direction, then add C times that mean to the neighbours' mean thickness.
+
+I'm settling on a concrete form for the entry-loss fix: C around 1.18, exponent 3, with the path advance measured by projecting neighbour offsets onto the local flow direction. I also want to switch the loss off in elements where the free strand is active, so the strand region isn't penalised.
+
+I'm planning to make the entry-loss factor fall back to 1 where the free strand is active, using the strand weight from the block above, and then to check whether the Mündungszonen already cover the same effect so it isn't counted twice.
+
+I'm weighing whether the gate-zone lock and the Mündungszone tensor should be excluded from the entry-loss factor too, so the same effect isn't counted twice. Testing the version with strand exclusion on 00010912 will show whether the cube case returns near 4.40 once the loss applies late in the cube. With the time budget tight, I'm deciding how many runs fit in one batch.
+
+I'm planning a final run of six analyses in one batch, covering the two cases with thickness jumps plus the weak parts, to check whether excluding the entry loss in free strand elements brings the cube case back near 4.40. After that I'll apply the change to the working copy and do a quick sanity check on one small part.
+
+I'm switching to the projected-advance version of the growth rule, with C set to 1.18 and the entry loss turned off where the free strand or the mouth zones already cover the effect.
+
+Still working out the projected-advance fallback for the growth rule, so that nodes with no flow direction use the mean edge length instead of stalling.
+
+I'm checking whether the lateral neighbours filled in the same round pull the mean position back by about half an edge, which would still give a reasonable advance per hop. Next I'm planning to write the entry-loss factor so it's skipped where the strand is active, and I still need to make sure the strand-block variable exists before that line runs.
+
+I'm adding an `ae_s = None` reset at the top of the strand try-block, so the entry-loss exclusion doesn't pick up a stale value if the strand step fails partway through.
+
+I'm planning to guard the new projected-advance update in its own try-block, so a failure there doesn't switch off the whole strand step. I also want to reset the strand weight variable at the start of that block so the entry-loss exclusion never reads a stale value.
+
+I'm adding a guard so the entry-loss factor only uses the strand value when the strand step actually ran, and falls back to none otherwise. I'm planning a six-run batch with the growth rule and exclusion together, then a sanity check on one small part once the change goes into the working copy.
+
+
+
+I'm checking the per-item numbers: one item dropped from 4.40 to 3.20 with all three fronts better, which I can't yet tell apart from an asymmetry artifact, while the others moved slightly or not at all. Now I'm starting to average the weak-item values.
+
+I'm mapping out the remaining checks now: the good parts 00010432, 00010017, 00010788, 00010765, 00010483, and 00010361, plus maybe 00010806 if time allows, estimating around 410 seconds total. I'm also weighing whether a robustness test on 00010912 with different C values or no exclusion is worth it, since only two analyses remain.
+
+I'm settling on the final verification plan: run the working copy on 00010017 and 00010912 to confirm they match the Y results, and also test 00010912 with C=1.0 to see how sensitive it is. Then I'll run the good-part check.
+
+
+
+The weak mean with Y works out to 3.012, and the good parts stay as they are. Next I'll implement Y in the working copy with aendere_code, marking _EXP_C = 1.18 as derived from Sampson, _EXP_POT = 3 as derived, and _EXP_MIN = 0.15 as a numerical bound.
+
+Next I'm sketching the aendere_code step: the helper goes in ahead of `_erstarrte_tiefe`, with the constants documented in German. After that I'll verify the working copy on 00010912 and run the C variants for robustness.
+
+
+
+I'm going to verify the working copy that daten.code() should return, checking it on 00010912 where the value should come out to 3.201. I also want to test sensitivity by varying _EXP_C to 0.9 and 1.5 on both 00010912 and 00010392, and confirm that the returned code includes "_EXPANSION".
+
+
+
+The C range from 0.9 to 1.5 holds up well: both configurations beat their baselines across the whole span, so this isn't a lucky single value. I'll keep the derived C=1.18. Next, I'm going to measure.
+

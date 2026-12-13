@@ -1,0 +1,161 @@
+--- vorher
++++ gemessen
+@@ -38,2 +38,13 @@
+ 
++# ---------- Iteration 4: Lagenmaß aus der Elementhöhe ----------
++# Befund (13 Teile): Die Netze sind geschichtet, die inneren Knoten liegen bei 0.1, 0.2, ... 0.5
++# der Wanddicke, also etwa 10 Lagen flacher Tetraeder über die Dicke. Das bisherige Lagenmaß
++# h / a (a = Kante des volumengleichen regulären Tetraeders) ergibt dafür nur 3 bis 6, weil die
++# Tetraeder flach sind. Geometrisch richtig ist die kleinste Höhe des Tetraeders (quer zur Lage):
++# a = kleinste Höhe / 0.8165 (beim regulären Tetraeder ist Höhe = 0.8165 * Kante, das Maß bleibt
++# dort gleich). Mit _LAGEN_HOEHE = False gilt das Maß von Runde 6.
++# Gemessen in der Sandbox (4 schwache Teile): neutral (3.23 / 2.49 / 3.29 / 2.83 statt
++# 3.21 / 2.51 / 3.29 / 2.85), auf den guten Teilen ungeprüft, deshalb aus.
++_LAGEN_HOEHE = False
++
+ # ---------- Runde 7: gemeinsame Definitionen (wie in der Auswertung) ----------
+@@ -75,2 +86,9 @@
+ _STUFEN_KANTE = 1.0      # Faktor für Kanten und Ecken, zunächst neutral (keine Wirkung)
++# Iteration 4: Die Stufen bremsen bisher jeden Bereich, der dünner ist als der Median des Teils,
++# auch wenn die Schmelze dort nie aus einer dickeren Wand kommt (00010789: Anspritzpunkt in der
++# dünnen Wand, dünne Wände 6 Punkte zu spät, ohne Stufen 2.25 statt 2.51 %). Neu: Zusätzlich wird
++# die relative Dicke gegenüber der größten regionalen Dicke stromauf gebildet (beim Füllen
++# mitgeführt), mit denselben Grenzen und Faktoren; es gilt der schwächere der beiden Faktoren.
++# Keine neue Konstante. Mit _STUFEN_STROMAUF = False gilt die Regel von Runde 9.
++_STUFEN_STROMAUF = True
+ 
+@@ -553,2 +571,18 @@
+ 
++def _lagen_laenge(vol_, a_lage):
++    """Iteration 4: Länge je Element für das Lagenmaß N = h / a.
++    Runde 6: a = Kante des volumengleichen regulären Tetraeders. Iteration 4: höchstens
++    kleinste Höhe / 0.8165 (a_lage), damit flache Tetraeder als Lagen zählen."""
++    a_e = np.cbrt(8.485 * np.asarray(vol_, dtype=float))
++    if _LAGEN_HOEHE and a_lage is not None:
++        try:
++            al = np.asarray(a_lage, dtype=float)
++            if al.shape == a_e.shape:
++                ok = np.isfinite(al) & (al > 0)
++                a_e = np.where(ok, np.minimum(al, a_e), a_e)
++        except Exception:
++            pass
++    return a_e
++
++
+ def _pcg(K, b, x, mask, dinv, rtol, maxit):
+@@ -577,3 +611,3 @@
+ 
+-def _form_faktor(T4, vol, psi_e, cb, h_e, w_e, glatt, n):
++def _form_faktor(T4, vol, psi_e, cb, h_e, w_e, glatt, n, a_lage=None):
+     """Runde 6, Ä1: Formfaktor auf die Leitfähigkeit.
+@@ -597,3 +631,3 @@
+     # a_e = Kantenlänge des gleich großen regulären Tetraeders (V = a^3 / 8.485)
+-    a_e = np.cbrt(8.485 * vol_)
++    a_e = _lagen_laenge(vol_, a_lage)
+     a_ok = a_e > 0
+@@ -785,3 +819,3 @@
+ def _zonen(P, T4, vol, start, h_e, h_node, hn, hr, typ, R_roh, r_of, c_of, offmask,
+-           mit_anspritz=True):
++           mit_anspritz=True, a_lage=None):
+     """Baustein A: Eintrittszonen. Liefert (w_e [M] in 0..1, d_e [M,3] Einlassrichtung).
+@@ -802,3 +836,3 @@
+     # Lagenmaß wie in Runde 6
+-    a_e = np.cbrt(8.485 * vol_)
++    a_e = _lagen_laenge(vol_, a_lage)
+     a_ok = a_e > 0
+@@ -1131,2 +1165,15 @@
+ 
++    # Iteration 4: Länge für das Lagenmaß aus der kleinsten Höhe des Tetraeders
++    # (Höhe über der Fläche i = 1 / |Gradient der Formfunktion i|)
++    a_lage = None
++    if _LAGEN_HOEHE:
++        try:
++            gmax_l = np.sqrt(np.einsum('mik,mik->mi', G, G)).max(axis=1)
++            okl_ = gut & np.isfinite(gmax_l) & (gmax_l > 0)
++            al_ = np.where(okl_, 1.0 / (0.8165 * np.where(okl_, gmax_l, 1.0)), 0.0)
++            if al_.shape == (M,) and np.all(np.isfinite(al_)):
++                a_lage = al_
++        except Exception:
++            a_lage = None
++
+     vol_node = np.bincount(T4.ravel(), weights=np.repeat(vol / 4.0, 4), minlength=n)
+@@ -1330,3 +1377,3 @@
+                 fe, wfn, itf = _form_faktor(T4, vol, psi_e_form, cb_form, h_e,
+-                                            w_e_form, glatt, n)
++                                            w_e_form, glatt, n, a_lage=a_lage)
+                 fe = np.asarray(fe, dtype=float)
+@@ -1412,3 +1459,3 @@
+                             R_roh, r_of, c_of, offmask,
+-                            mit_anspritz=(strang is None))
++                            mit_anspritz=(strang is None), a_lage=a_lage)
+             wz = np.asarray(wz, dtype=float)
+@@ -1535,3 +1582,3 @@
+         try:
+-            a_el_s = np.cbrt(8.485 * np.maximum(vol, 0.0))
++            a_el_s = _lagen_laenge(np.maximum(vol, 0.0), a_lage)
+             N_el_s = np.where(a_el_s > 0, h_e / np.where(a_el_s > 0, a_el_s, 1.0), 0.0)
+@@ -1588,2 +1635,17 @@
+ 
++    # ---------- Iteration 4: Stufen nur hinter einer Verengung, Vorbereitung ----------
++    # stv_ok = False ergibt die Regel von Runde 9.
++    stv_ok = False
++    if _STUFEN_STROMAUF and _STUFEN_NEU and stufen_e is not None and hr_n is not None:
++        try:
++            if np.any(stufen_e < 1.0):
++                rr_v = r_of[offmask]
++                cc_v = c_of[offmask]
++                A_v = csr_matrix((np.ones(len(rr_v)), (rr_v, cc_v)), shape=(n, n))
++                hr_v = np.asarray(hr_n, dtype=float)
++                m_v = hr_v.copy()        # größte regionale Dicke stromauf, je Knoten
++                stv_ok = True
++        except Exception:
++            stv_ok = False
++
+     UNITS = _BUDGET
+@@ -1657,3 +1719,21 @@
+         if stufen_e is not None:
+-            kel = kel * stufen_e
++            st_e = stufen_e
++            if stv_ok:
++                # Iteration 4: Faktor aus der relativen Dicke gegenüber stromauf, der
++                # schwächere der beiden Faktoren gilt
++                try:
++                    g4_v = filled[T4]
++                    c4_v = g4_v.sum(axis=1)
++                    rel_v = hr_v / np.maximum(m_v, 1e-12)
++                    fd_n = np.where(rel_v < _STUFEN_G1, float(_STUFEN_DUENN),
++                                    np.where(rel_v < _STUFEN_G2, float(_STUFEN_MITTEL), 1.0))
++                    fd_e = np.where(c4_v > 0, (fd_n[T4] * g4_v).sum(axis=1) / np.maximum(c4_v, 1),
++                                    stufen_e)
++                    fd_e = np.clip(np.nan_to_num(fd_e, nan=1.0, posinf=1.0, neginf=1.0), 0.5, 1.0)
++                    st_v = np.maximum(stufen_e, np.minimum(fd_e, 1.0))
++                    if st_v.shape == (M,) and np.all(np.isfinite(st_v)):
++                        st_e = np.where(stufen_e < 1.0, st_v, stufen_e)
++                except Exception:
++                    st_e = stufen_e
++            kel = kel * st_e
+         # Runde 7, Baustein A: Zonenelemente mit richtungsabhängiger Leitfähigkeit
+@@ -1900,2 +1980,23 @@
+ 
++        # Iteration 4: größte regionale Dicke stromauf für die neu gefüllten Knoten
++        if stv_ok:
++            try:
++                todo_v = filled & (~f_prev_s)
++                ass_v = f_prev_s.copy()
++                for _ in range(4):
++                    if not todo_v.any():
++                        break
++                    af_v = ass_v.astype(float)
++                    cnt_v = A_v @ af_v
++                    io_v = np.nonzero(todo_v & (cnt_v > 0))[0]
++                    if len(io_v) == 0:
++                        break
++                    mu_v = (A_v @ (af_v * m_v))[io_v] / cnt_v[io_v]
++                    mn_v = np.maximum(hr_v[io_v], mu_v)
++                    m_v[io_v] = np.where(np.isfinite(mn_v), mn_v, hr_v[io_v])
++                    ass_v[io_v] = True
++                    todo_v[io_v] = False
++            except Exception:
++                pass
++
+         t_cur += dt

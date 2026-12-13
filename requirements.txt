@@ -1,0 +1,7 @@
+numpy
+scipy
+pandas
+meshio
+# nur für die Schleifen (API-Aufrufe, Bilder an das Modell):
+anthropic
+pillow

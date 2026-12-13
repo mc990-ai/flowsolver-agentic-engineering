@@ -1,0 +1,189 @@
+--- vorher
++++ gemessen
+@@ -211,2 +211,25 @@
+ _ERSTARRT_HTC = True
++
++# ---------- Iteration 2: freier Strang hinter einer Erweiterung (dynamisch) ----------
++# Befund an 00010912 (Stab 5x5 mm mündet in Würfel 19 mm): Moldflow füllt den Würfel nicht als
++# Halbkugel von der Mündung aus, sondern als Strang in Richtung der Zuströmung (Spitze nach
++# 10 % des Volumens 15 mm weit), danach radial von der Achse nach außen. Physik: Ein freier
++# Strang trägt keine Spannung (Stokes, freie Oberfläche), er behält Richtung und Breite der
++# Zuströmung; Darcy mit einer Zahl je Element breitet sich dagegen nach allen Seiten aus.
++# Umsetzung ohne Mündungserkennung: Jeder Knoten bekommt beim Füllen eine Strombreite b
++# (stromauf übernommen, wächst mit _STROM_C je Weglänge, höchstens die lokale Wanddicke) und
++# eine Richtung d (im freien Strang von stromauf übernommen, sonst die Fließrichtung).
++# Wo die Wanddicke deutlich größer ist als die Strombreite, ist die Leitfähigkeit quer zu d
++# um _STROM_BETA kleiner (Tensor wie in den Eintrittszonen von Runde 7).
++# Mit _STROM = False gilt der Rechenweg von Iteration 1.
++_STROM = True
++_STROM_C = 0.15          # empirisch (nur an 00010912 eingestellt): Zunahme der Strombreite je Weglänge
++_STROM_BETA = 0.05       # empirisch (nur an 00010912 eingestellt): Querleitfähigkeit im freien Strang
++_STROM_F0 = 1.2          # Wanddicke / Strombreite darunter: kein Strang (wie w_dick in _zonen)
++_STROM_F1 = 1.5          # ab hier voller Strang (= _ZONEN_SPRUNG)
++_STROM_FADE = True       # Strang klingt ab, sobald die Umgebung (Umkreis etwa 0.75 h) gefüllt ist
++_STROM_FADE_0 = 0.05     # ungefüllter Anteil der Umgebung darunter: kein Strang mehr
++_STROM_FADE_1 = 0.25     # ungefüllter Anteil ab hier: voller Strang
++_STROM_ANSPRITZ_0 = 1.0  # empirisch: im Hohlraum des Anspritzpunkts (Abstand < 1.0 R_g) kein Strang,
++_STROM_ANSPRITZ_1 = 1.5  # voll ab 1.5 R_g; dort gilt die Anspritzbehandlung (Zone oder Ei)
+ 
+@@ -1075,2 +1098,6 @@
+     zdL = None      # (1 - beta_e) * (L_richtung - L_isotrop), Form (nz, 16)
++    # Iteration 2: Zusatzterm der Elemente im freien Strang (None = keiner), je Schritt neu
++    sid = None
++    sinv = None
++    sdL = None
+ 
+@@ -1081,2 +1108,6 @@
+             data = data + np.bincount(zinv, weights=(zdL * kel[zid][:, None]).ravel(),
++                                      minlength=nnz)
++        if zone and sid is not None:
++            # Iteration 2: freier Strang, Tensor kel * (beta*I + (1-beta) d d^T), gewichtet
++            data = data + np.bincount(sinv, weights=(sdL * kel[sid][:, None]).ravel(),
+                                       minlength=nnz)
+@@ -1437,2 +1468,41 @@
+ 
++    # ---------- Iteration 2: freier Strang, Vorbereitung ----------
++    # strom_ok = False ergibt den Rechenweg von Iteration 1.
++    strom_ok = False
++    if _STROM:
++        try:
++            a_el_s = np.cbrt(8.485 * np.maximum(vol, 0.0))
++            N_el_s = np.where(a_el_s > 0, h_e / np.where(a_el_s > 0, a_el_s, 1.0), 0.0)
++            # nur wo das Netz die Dicke auflöst (Lagenmaß wie in Runde 6)
++            w_res_s = np.clip((N_el_s - _LAGEN_0) / (_LAGEN_1 - _LAGEN_0), 0.0, 1.0)
++            w_res_s = np.where(gut, np.nan_to_num(w_res_s, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
++            if np.any(w_res_s > 0):
++                rr_s = r_of[offmask]
++                cc_s = c_of[offmask]
++                el_s = np.linalg.norm(P[rr_s] - P[cc_s], axis=1)
++                A_s = csr_matrix((np.ones(len(rr_s)), (rr_s, cc_s)), shape=(n, n))
++                W_s = csr_matrix((el_s, (rr_s, cc_s)), shape=(n, n))
++                b_n = h_node.copy()          # Strombreite je Knoten
++                d_n = np.zeros((n, 3))       # Richtung je Knoten
++                fr_n = np.zeros(n)           # Strang-Gewicht je Knoten (0 = geführte Strömung)
++                invM_s = inv.reshape(M, 16)
++                # in den festen Eintrittszonen (Runde 7) wirkt deren Tensor
++                wz_e_s = np.clip(np.nan_to_num(w_zone_n[T4].mean(axis=1)), 0.0, 1.0)
++                beta_s = float(np.clip(_STROM_BETA, 0.02, 1.0))
++                Ff_s = np.zeros(n)           # gefüllter Anteil der Umgebung je Knoten
++                fade_ok = bool(_STROM_FADE) and (glatt is not None)
++                # Hohlraum des Anspritzpunkts: R_g = größte Wanddicke der Knoten, deren
++                # Dickenkugel bis zum Anspritzpunkt reicht
++                dist_g_s = np.linalg.norm(P - P[start], axis=1)
++                inn_s = dist_g_s <= h_node
++                R_g_s = float(h_node[inn_s].max()) if inn_s.any() else float(h_node[start])
++                R_g_s = max(R_g_s, 1e-9)
++                wg_n = np.clip((dist_g_s - float(_STROM_ANSPRITZ_0) * R_g_s)
++                               / (max(float(_STROM_ANSPRITZ_1) - float(_STROM_ANSPRITZ_0), 1e-6)
++                                  * R_g_s), 0.0, 1.0)
++                wg_n = np.nan_to_num(wg_n, nan=0.0, posinf=1.0, neginf=0.0)
++                strom_ok = True
++        except Exception:
++            strom_ok = False
++
+     UNITS = _BUDGET
+@@ -1508,2 +1578,39 @@
+         # Runde 7, Baustein A: Zonenelemente mit richtungsabhängiger Leitfähigkeit
++        # Iteration 2: Elemente im freien Strang (Tensor je Schritt neu)
++        if strom_ok:
++            try:
++                sid = None
++                g4_s = filled[T4]
++                c4_s = g4_s.sum(axis=1)
++                frei_s = np.ones(n)
++                if fade_ok:
++                    # gefüllter Anteil der Umgebung: Glättung über etwa 0.75 h (Operator von corr)
++                    A2_s, Wn_s, m2_s, di2_s = glatt
++                    Ff_s, itf_s = _pcg(A2_s, Wn_s * filled * m2_s, Ff_s * m2_s, m2_s, di2_s,
++                                       1e-3, 200)
++                    Ff_s = np.clip(np.nan_to_num(Ff_s, nan=1.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
++                    frei_s = np.clip((1.0 - Ff_s - float(_STROM_FADE_0))
++                                     / max(float(_STROM_FADE_1) - float(_STROM_FADE_0), 1e-6),
++                                     0.0, 1.0)
++                    units += float(itf_s) * per_iter
++                fe_s = (fr_n[T4] * frei_s[T4] * g4_s).sum(axis=1) / np.maximum(c4_s, 1)
++                ae_s = fe_s * w_res_s * (1.0 - wz_e_s)
++                ida_s = np.nonzero(ae_s > 1e-3)[0]
++                if len(ida_s):
++                    dv_s = (d_n[T4[ida_s]] * g4_s[ida_s][:, :, None]).sum(axis=1)
++                    dl_s = np.linalg.norm(dv_s, axis=1)
++                    okd_s = np.isfinite(dl_s) & (dl_s > 1e-9)
++                    koh_s = np.clip(dl_s / np.maximum(c4_s[ida_s], 1), 0.0, 1.0)
++                    de_s = dv_s / np.where(okd_s, dl_s, 1.0)[:, None]
++                    aa_s = np.where(okd_s, ae_s[ida_s] * koh_s, 0.0)
++                    gd_s = np.einsum('mik,mk->mi', G[ida_s], de_s)
++                    Ld_s = (gd_s[:, :, None] * gd_s[:, None, :]
++                            * vol[ida_s][:, None, None]).reshape(len(ida_s), 16)
++                    sdL_neu = (aa_s * (1.0 - beta_s))[:, None] * (Ld_s - Lflat[ida_s])
++                    if np.all(np.isfinite(sdL_neu)):
++                        sdL = sdL_neu
++                        sinv = invM_s[ida_s].ravel()
++                        sid = ida_s
++            except Exception:
++                sid = None
+         K, C, dg, cdata = assemble(kel, True)
+@@ -1591,2 +1698,3 @@
+ 
++        f_prev_s = filled.copy()
+         act = (~filled) & (recv > 0) & (recv >= rem * (1 - 1e-9))
+@@ -1620,2 +1728,60 @@
+         f[part] = np.minimum(f[part] + recv[part] / vol_node[part], 0.999999)
++
++        # Iteration 2: Strombreite und Richtung der neu gefüllten Knoten
++        if strom_ok:
++            try:
++                neu_s = filled & (~f_prev_s)
++                if neu_s.any():
++                    # Fließrichtung zum neuen Knoten aus dem Druckfeld dieses Schritts
++                    sel_s = np.nonzero(neu_s[T4].any(axis=1) & touched)[0]
++                    wk_s = vol[sel_s] * kel[sel_s]
++                    vd_s = np.zeros((n, 3))
++                    for k_s in range(3):
++                        vd_s[:, k_s] = -np.bincount(T4[sel_s].ravel(),
++                                                    weights=np.repeat(wk_s * gp[sel_s, k_s], 4),
++                                                    minlength=n)
++                    vd_s = np.nan_to_num(vd_s, nan=0.0, posinf=0.0, neginf=0.0)
++                    vl_s = np.linalg.norm(vd_s, axis=1)
++                    vh_s = vd_s / np.where(vl_s > 0, vl_s, 1.0)[:, None]
++                    ass_s = f_prev_s.copy()
++                    todo_s = neu_s.copy()
++                    for _ in range(4):
++                        if not todo_s.any():
++                            break
++                        af_s = ass_s.astype(float)
++                        cnt_s = A_s @ af_s
++                        io_s = np.nonzero(todo_s & (cnt_s > 0))[0]
++                        if len(io_s) == 0:
++                            break
++                        sb_s = (A_s @ (af_s * b_n))[io_s]
++                        sw_s = (W_s @ af_s)[io_s]
++                        sdd_s = (A_s @ (d_n * af_s[:, None]))[io_s]
++                        hi_s = h_node[io_s]
++                        wgi_s = wg_n[io_s]
++                        # Strombreite: Mittel der schon gefüllten Nachbarn plus Zuwachs,
++                        # höchstens die lokale Wanddicke; im Anspritz-Hohlraum die Wanddicke
++                        bi_s = np.minimum(hi_s, wgi_s * (sb_s + _STROM_C * sw_s) / cnt_s[io_s]
++                                          + (1.0 - wgi_s) * hi_s)
++                        fi_s = np.clip((hi_s / np.maximum(bi_s, 1e-12) - _STROM_F0)
++                                       / max(_STROM_F1 - _STROM_F0, 1e-6), 0.0, 1.0) * wgi_s
++                        # Richtung: im freien Strang von stromauf übernommen, sonst Fließrichtung
++                        sl_s = np.linalg.norm(sdd_s, axis=1)
++                        dm_s = sdd_s / np.where(sl_s > 0, sl_s, 1.0)[:, None]
++                        dn_s = (1.0 - fi_s)[:, None] * vh_s[io_s] + fi_s[:, None] * dm_s
++                        dq_s = np.linalg.norm(dn_s, axis=1)
++                        okq_s = np.isfinite(dq_s) & (dq_s > 1e-9)
++                        dn_s = np.where(okq_s[:, None], dn_s / np.where(okq_s, dq_s, 1.0)[:, None],
++                                        vh_s[io_s])
++                        b_n[io_s] = bi_s
++                        fr_n[io_s] = np.nan_to_num(fi_s, nan=0.0, posinf=0.0, neginf=0.0)
++                        d_n[io_s] = np.nan_to_num(dn_s, nan=0.0, posinf=0.0, neginf=0.0)
++                        ass_s[io_s] = True
++                        todo_s[io_s] = False
++                    if todo_s.any():
++                        it_s = np.nonzero(todo_s)[0]
++                        b_n[it_s] = h_node[it_s]
++                        fr_n[it_s] = 0.0
++                        d_n[it_s] = vh_s[it_s]
++            except Exception:
++                pass
+ 

@@ -1,0 +1,100 @@
+--- vorher
++++ gemessen
+@@ -276,2 +276,53 @@
+ _EXP_MIN = 0.15          # numerische Schranke für bx/h (hält die Matrix gut konditioniert)
++
++
++# ---------- Iteration 5: Quellströmung in der Masse am Anspritzpunkt ----------
++# Befund an 00010432 (Anspritzpunkt 1.5 mm neben der Stirnwand einer rund 15 mm dicken Masse):
++# Moldflow füllt zuerst den Kern der Masse und lässt die wandnahen Ränder und den dünner
++# werdenden Arm daneben lange liegen (Arm bei 25 bis 48 % der Füllzeit, Solver 10 bis 25 %).
++# Der Solver füllt kugelförmig um den Anspritzpunkt.
++# Herleitung: Stokes-Strömung aus einer Punktquelle in einer haftenden Wand:
++# v_r = 3 Q cos^2(theta) / (2 pi r^2), p = eta Q (3 cos^2(theta) - 1) / (pi r^3).
++# Eine Darcy-Strömung mit der Leitfähigkeit k = c z^2 / eta (z = Wandabstand) hat genau diese
++# Lösung: p = A / r^3 ergibt v_r = 3 c A cos^2(theta) / (eta r^2) und v_theta = 0. Der Vergleich
++# der Drücke liefert c = 0.25 (auf der Achse) bis 0.625 (mit dem Fluss gewichtet). c = 0.5
++# schließt in Spaltmitte (z = h/2) stetig an das Spaltprofil an (psi_max = h^2/8). Das
++# Spaltprofil psi = z (h - z) / 2 gilt für ausgebildete Strömung, nahe der Wand ist z^2/2 viel
++# kleiner: Ränder und Ecken einer Masse bekommen aus der Quelle fast nichts.
++# Umsetzung: kel = min(kel, c d^2 / eta), d = Abstand zur nächsten Wand (Elementmittel von d^2),
++# in der Umgebung des Anspritzpunkts (Abstand unter _ENTW_R0 bis _ENTW_R1 mal lokale Dicke,
++# die lokale Dicke begrenzt durch die freie Tiefe wie in Iteration 3), und nur wenn am
++# Anspritzpunkt eine Masse liegt (_masse_verhaeltnis über _ENTW_V0).
++# Mit _ENTWICKLUNG = False gilt der Rechenweg von Iteration 4.
++_ENTWICKLUNG = True
++_ENTW_C = 0.5            # hergeleitet (siehe oben); gemessen an 00010432: 0.25 schlechter, 0.625 gleich
++_ENTW_MIN = 0.05         # numerische Schranke: Wandelemente bleiben füllbar
++_ENTW_R0 = 2.0           # empirisch (nur an 00010432 eingestellt): volle Wirkung bis 2 lokale Dicken
++_ENTW_R1 = 3.0           # empirisch (nur an 00010432 eingestellt): keine Wirkung ab 3 lokalen Dicken
++_ENTW_V0 = 2.0           # empirisch (Sicherheitsgrenze): Masse / Wanddicke am Anspritzknoten darunter:
++_ENTW_V1 = 3.0           # keine Wirkung, ab hier volle Wirkung. Nur an 00010432 (Wert 3.7) geprüft;
++#                          bei Werten bis 1.5 deckt die Anspritzzone (Runde 7) den Einlauf ab.
++_ENTW_AUFLOESUNG = False # True: nur wo das Netz die Dicke auflöst (Lagenmaß wie in Runde 6)
++
++
++def _masse_verhaeltnis(P, start, h_node, dA, hA, frei):
++    """Iteration 5: Dicke der Masse entlang der Wandnormale am Anspritzpunkt (90-%-Wert der
++    Knotendicke, Knoten näher als _STRANG_R_ACHSE an der Achse, bis zur freien Tiefe) geteilt
++    durch die Wanddicke am Anspritzknoten. Platte: etwa 1."""
++    try:
++        hA = float(hA)
++        frei = float(frei)
++        if not (np.isfinite(hA) and hA > 0 and np.isfinite(frei) and frei > 0):
++            return 1.0
++        relv = P - P[int(start)]
++        s = relv @ np.asarray(dA, dtype=float)
++        rho2 = np.maximum(np.einsum('ij,ij->i', relv, relv) - s ** 2, 0.0)
++        achse = np.isfinite(s) & np.isfinite(rho2) & (s >= 0.0) & (s <= frei) \
++            & (rho2 < (_STRANG_R_ACHSE * 1e-3) ** 2)
++        if int(achse.sum()) < 3:
++            return 1.0
++        v = float(np.percentile(np.asarray(h_node, dtype=float)[achse], 90)) / hA
++        return v if np.isfinite(v) else 1.0
++    except Exception:
++        return 1.0
+ 
+@@ -1650,2 +1701,29 @@
+ 
++    # ---------- Iteration 5: Quellströmung in der Masse am Anspritzpunkt, Vorbereitung ----------
++    # entw_e = None ergibt den Rechenweg von Iteration 4.
++    entw_e = None
++    entw_v = 1.0
++    if _ENTWICKLUNG:
++        try:
++            if strom_ok and exp_ok_s and R_roh is not None and ag_s is not None:
++                entw_v = float(_masse_verhaeltnis(P, start, h_node, ag_s[0], ag_s[1], ag_s[2]))
++                w_m = float(np.clip((entw_v - float(_ENTW_V0))
++                                    / max(float(_ENTW_V1) - float(_ENTW_V0), 1e-6), 0.0, 1.0))
++                dall_m = np.asarray(R_roh['d_all'], dtype=float)
++                if np.isfinite(w_m) and w_m > 0.0 and dall_m.shape == (n,):
++                    dall_m = np.maximum(np.nan_to_num(dall_m, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
++                    d2_m = (dall_m[T4] ** 2).mean(axis=1)
++                    wb_m = np.clip((float(_ENTW_R1) * hz_g_s - dist_g_s)
++                                   / (max(float(_ENTW_R1) - float(_ENTW_R0), 1e-6) * hz_g_s),
++                                   0.0, 1.0) * w_m
++                    wb_m = np.nan_to_num(wb_m, nan=0.0, posinf=0.0, neginf=0.0)
++                    wbe_m = np.clip(wb_m[T4].mean(axis=1), 0.0, 1.0)
++                    if _ENTW_AUFLOESUNG:
++                        wbe_m = wbe_m * w_res_s
++                    if d2_m.shape == (M,) and wbe_m.shape == (M,) and np.all(np.isfinite(d2_m)) \
++                            and np.all(np.isfinite(wbe_m)) and np.any(wbe_m > 0):
++                        entw_e = (d2_m, wbe_m)
++        except Exception:
++            entw_e = None
++
+     UNITS = _BUDGET
+@@ -1715,2 +1793,13 @@
+         kel = hf ** 3 / (12.0 * eta_e * h_e) * corr * form_e
++        # Iteration 5: Quellströmung in der Masse am Anspritzpunkt, kel = min(kel, c d^2 / eta)
++        if entw_e is not None:
++            try:
++                kdev_m = float(_ENTW_C) * entw_e[0] / eta_e
++                fdev_m = np.clip(kdev_m / np.maximum(kel, 1e-300), float(_ENTW_MIN), 1.0)
++                fdev_m = np.nan_to_num(fdev_m, nan=1.0, posinf=1.0, neginf=1.0)
++                kel_m = kel * (1.0 - entw_e[1] * (1.0 - fdev_m))
++                if kel_m.shape == (M,) and np.all(np.isfinite(kel_m)) and np.all(kel_m > 0):
++                    kel = kel_m
++            except Exception:
++                pass
+         if wand_f is not None:

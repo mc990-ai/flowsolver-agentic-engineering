@@ -1,0 +1,130 @@
+--- vorher
++++ gemessen
+@@ -234,2 +234,64 @@
+ _STROM_ANSPRITZ_1 = 1.5  # voll ab 1.5 R_g; dort gilt die Anspritzbehandlung (Zone oder Ei)
++
++
++# ---------- Iteration 3: Eintrittsverlust hinter einer Erweiterung (dünn nach dick) ----------
++# Befund: Dicke Massen, die aus einer dünnen Wand gespeist werden, füllt der Solver zu früh
++# (00010392: dick -1.7 Punkte, Platte daneben +2.2), allgemein sind Bereiche an starken
++# Dickensprüngen 0.7 bis 1.3 Punkte zu früh. Ursache: Die Spaltformel setzt hinter dem Sprung
++# sofort die volle Dicke an (Leitfähigkeit ~ h^2), die Erweiterung hat dann fast keinen
++# Widerstand. In der Stokes-Strömung weitet sich der Strom erst allmählich auf.
++# Herleitung: Stokes-Strömung durch einen Schlitz der Breite b (Sampson/Hasimoto):
++# dp = 32 eta q / (pi b^2), je Seite die Hälfte. Verglichen mit dem Spalt (dp/L = 12 eta q / b^3)
++# ist das eine Zusatzlänge von 32 / (24 pi) * b = 0.424 b je Seite. Ein Strom, dessen Breite mit
++# db/ds = C wächst und der wie ein Spalt der Breite b leitet (~ b^3), ergibt die Zusatzlänge
++# b / (2 C) * (1 - (b/h)^2); Gleichsetzen für h >> b liefert C = 1 / (2 * 0.424) = 1.18.
++# Umsetzung: Jeder Knoten bekommt beim Füllen eine Strombreite bx (Mittel der stromauf
++# gefüllten Nachbarn plus C mal Vorrücken in Fließrichtung, höchstens die Wanddicke). Die
++# Leitfähigkeit des Elements wird mit (bx/h)^3 multipliziert. Nicht im freien Strang
++# (Iteration 2, dort gibt es keine Wandreibung) und nicht in den Eintrittszonen (Runde 7).
++# In der Blase am Anspritzpunkt (Abstand kleiner als die lokale Wanddicke, begrenzt durch die
++# freie Tiefe entlang der Wandnormale) gilt bx = h.
++# Mit _EXPANSION = False gilt der Rechenweg von Iteration 2.
++_EXPANSION = True
++_EXP_C = 1.18            # hergeleitet (Schlitzströmung nach Sampson/Hasimoto), siehe oben
++_EXP_POT = 3.0           # hergeleitet: Durchfluss je Breite im Spalt ~ b^3
++_EXP_MIN = 0.15          # numerische Schranke für bx/h (hält die Matrix gut konditioniert)
++
++
++def _anspritz_geometrie(P, start, h_node, R_roh):
++    """Iteration 3: Wandnormale am Anspritzpunkt (wie in _zonen), Wanddicke hA am Anspritzknoten
++    und freie Tiefe entlang der Normale (wie in _strang, A3, mindestens hA).
++    Liefert (dA, hA, frei) oder None."""
++    if R_roh is None:
++        return None
++    start = int(start)
++    bn = np.asarray(R_roh['bn'])
++    nb = np.asarray(R_roh['nb'], dtype=float)
++    okn = np.asarray(R_roh['okn'], dtype=bool)
++    xb = np.asarray(R_roh['xb'], dtype=float)
++    k = int(np.searchsorted(bn, start))
++    hA = float(np.asarray(h_node, dtype=float)[start])
++    if not (k < len(bn) and int(bn[k]) == start and bool(okn[k]) and np.isfinite(hA) and hA > 0):
++        return None
++    d0v = nb[k].copy()
++    db = np.linalg.norm(xb - P[start], axis=1)
++    nah = (db <= 0.5 * hA) & okn & ((nb @ d0v) > 0.0)
++    dv = nb[nah].sum(axis=0) if nah.any() else d0v
++    ln = float(np.linalg.norm(dv))
++    dA = dv / ln if (np.isfinite(ln) and ln > 1e-9) else d0v
++    if not (np.all(np.isfinite(dA)) and abs(float(np.linalg.norm(dA)) - 1.0) < 1e-6):
++        return None
++    relv = P - P[start]
++    dist = np.linalg.norm(relv, axis=1)
++    s = relv @ dA
++    rho2 = np.maximum(dist ** 2 - s ** 2, 0.0)
++    achse = np.isfinite(s) & np.isfinite(rho2) & (s >= 0.0) & (rho2 < (_STRANG_R_ACHSE * 1e-3) ** 2)
++    sa = np.sort(s[achse])
++    frei = hA
++    if len(sa):
++        luecke = np.nonzero(np.diff(sa) > _STRANG_LUECKE * 1e-3)[0]
++        fr_ = float(sa[int(luecke[0])]) if len(luecke) else float(sa[-1])
++        if np.isfinite(fr_):
++            frei = max(hA, fr_)
++    return dA, hA, frei
+ 
+@@ -1503,2 +1565,21 @@
+                 wg_n = np.nan_to_num(wg_n, nan=0.0, posinf=1.0, neginf=0.0)
++                # Iteration 3: Eintrittsverlust hinter Erweiterungen, Vorbereitung
++                exp_ok_s = False
++                if _EXPANSION:
++                    try:
++                        hA_g_s = float(h_node[start])
++                        tiefe_g_s = hA_g_s
++                        ag_s = _anspritz_geometrie(P, start, h_node, R_roh)
++                        if ag_s is not None:
++                            tiefe_g_s = float(ag_s[2])
++                        # Blase am Anspritzpunkt: Abstand kleiner als die lokale Wanddicke,
++                        # begrenzt durch die freie Tiefe; dort gilt bx = h
++                        hz_g_s = np.maximum(hA_g_s, np.minimum(h_node, tiefe_g_s))
++                        wgx_n = np.clip((dist_g_s - _ZONEN_R0 * hz_g_s)
++                                        / (max(_ZONEN_R1 - _ZONEN_R0, 1e-6) * hz_g_s), 0.0, 1.0)
++                        wgx_n = np.nan_to_num(wgx_n, nan=0.0, posinf=1.0, neginf=0.0)
++                        bx_n = h_node.copy()     # Strombreite für den Eintrittsverlust
++                        exp_ok_s = True
++                    except Exception:
++                        exp_ok_s = False
+                 strom_ok = True
+@@ -1615,2 +1696,20 @@
+                 sid = None
++        # Iteration 3: Eintrittsverlust hinter Erweiterungen, Faktor (bx/h)^3 auf die
++        # Leitfähigkeit; nicht im freien Strang und nicht in den Eintrittszonen
++        if strom_ok and exp_ok_s:
++            try:
++                g4_x = filled[T4]
++                c4_x = g4_x.sum(axis=1)
++                rx_n = np.clip(bx_n / h_node, float(_EXP_MIN), 1.0)
++                fx_e = np.where(c4_x > 0, (rx_n[T4] * g4_x).sum(axis=1) / np.maximum(c4_x, 1), 1.0)
++                fx_e = np.clip(np.nan_to_num(fx_e, nan=1.0, posinf=1.0, neginf=1.0),
++                               float(_EXP_MIN), 1.0)
++                wx_e = 1.0 - wz_e_s
++                if sid is not None:
++                    wx_e = wx_e * (1.0 - np.clip(ae_s, 0.0, 1.0))
++                kx_e = 1.0 - wx_e * (1.0 - fx_e ** float(_EXP_POT))
++                if kx_e.shape == (M,) and np.all(np.isfinite(kx_e)):
++                    kel = kel * np.clip(kx_e, 0.0, 1.0)
++            except Exception:
++                pass
+         K, C, dg, cdata = assemble(kel, True)
+@@ -1775,2 +1874,14 @@
+                         b_n[io_s] = bi_s
++                        if exp_ok_s:
++                            # Iteration 3: Strombreite für den Eintrittsverlust, Zuwachs
++                            # _EXP_C mal Vorrücken in Fließrichtung gegenüber den Nachbarn
++                            sbx_s = (A_s @ (af_s * bx_n))[io_s] / cnt_s[io_s]
++                            xm_s = (A_s @ (P * af_s[:, None]))[io_s] / cnt_s[io_s][:, None]
++                            adv_s = np.einsum('ij,ij->i', P[io_s] - xm_s, vh_s[io_s])
++                            adv_s = np.where(vl_s[io_s] > 0, np.maximum(adv_s, 0.0),
++                                             sw_s / cnt_s[io_s])
++                            adv_s = np.nan_to_num(adv_s, nan=0.0, posinf=0.0, neginf=0.0)
++                            wxi_s = wgx_n[io_s]
++                            bx_n[io_s] = np.minimum(hi_s, wxi_s * (sbx_s + _EXP_C * adv_s)
++                                                    + (1.0 - wxi_s) * hi_s)
+                         fr_n[io_s] = np.nan_to_num(fi_s, nan=0.0, posinf=0.0, neginf=0.0)
+@@ -1782,2 +1893,4 @@
+                         b_n[it_s] = h_node[it_s]
++                        if exp_ok_s:
++                            bx_n[it_s] = h_node[it_s]
+                         fr_n[it_s] = 0.0

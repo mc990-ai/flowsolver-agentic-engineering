@@ -1,0 +1,226 @@
+--- vorher
++++ gemessen
+@@ -5,2 +5,3 @@
+ from scipy.spatial import cKDTree
++from scipy.special import erf, erfcx
+ 
+@@ -101,2 +102,137 @@
+ _SCHICHT_FAK = 2.0       # Faktor auf delta bei langer Füllzeit
++
++
++# ---------- Iteration 1: abgekühlte Wandschicht in der Fluidität des Spalts ----------
++# Hergeleitet (Formelsammlung 5, 6, 7b; verallgemeinertes Hele-Shaw-Modell):
++# Durchfluss je Breite q = 2 * Integral z' * gamma(tau(z'), T(z')) dz', tau = G * z',
++# Temperaturprofil an der Wand aus der Wärmeleitung mit Wärmeübergang HTC,
++# Einwirkzeit = Zeit seit die Front die Stelle erreicht hat, begrenzt durch die
++# Lévêque-Schicht (heiße Schmelze kommt mit der Strömung nach).
++# Mit _WANDSCHICHT = False gilt der Rechenweg von Runde 9.
++_WANDSCHICHT = False     # Iteration 1: gemessen gleich gut wie die Stufen (kein Gewinn), deshalb aus
++_WAND_LAGEN = 0          # 0: stetiges Profil; N > 0: Profil auf N Lagen über die Dicke gemittelt
++_WAND_OHNE_KUEHL = True  # mittlere Abkühlung (cool) entfällt, sie steckt im Profil
++_T_FEST = 407.15         # Übergangstemperatur (Materialblatt): darunter fließt nichts
++_LEV = 1.02              # Lévêque: k/h_x = 1.857 (alpha x / gamma_w)^(1/3), x/gamma_w = a h / 6
++
++
++def _cross_u(sig):
++    """Löst u / (1 + u^(1-n)) = sig nach u (u = eta0*gamma/TAUS, sig = tau/TAUS).
++    Newton in log u, Start an der unteren Schranke max(sig, sig^(1/n))."""
++    sig = np.clip(np.asarray(sig, dtype=float), 1e-12, 1e8)
++    ls = np.log(sig)
++    lu = np.maximum(ls, ls / _N)
++    for _ in range(60):
++        w = np.exp((1.0 - _N) * lu)
++        f = lu - np.log1p(w) - ls
++        fp = 1.0 - (1.0 - _N) * w / (1.0 + w)
++        lu = lu - f / fp
++    return np.exp(lu)
++
++
++def _wandschicht_tabelle():
++    """Tabelle F(t_eff, h, tau_w): Durchfluss im Spalt mit abgekühlter Wandschicht
++    geteilt durch den isothermen Durchfluss bei gleichem Druckgefälle.
++    Liefert (F, lt0, dlt, lh0, dlh, ls0, dls) mit gleichmäßigen Gittern in log."""
++    nt, nh, ns, nz = 29, 25, 17, 96
++    lt = np.linspace(math.log(1e-4), math.log(100.0), nt)
++    lh = np.linspace(math.log(1e-4), math.log(4e-2), nh)
++    ls = np.linspace(math.log(3e2), math.log(3e6), ns)
++    k = (np.arange(nz) + 0.5) / nz
++    xi = k ** 2                  # Abstand von der Wand / (h/2), dichter an der Wand
++    wq = 2.0 * k / nz            # d xi
++    t = np.exp(lt)[:, None, None]
++    h = np.exp(lh)[None, :, None]
++    z = 0.5 * h * xi[None, None, :]
++    sq = np.sqrt(_ALPHA * t)
++    Hh = _HC / _KL
++
++    def theta(zz):
++        ze = zz / (2.0 * sq)
++        return erf(ze) + np.exp(-ze ** 2) * erfcx(ze + Hh * sq)
++
++    th = np.clip(theta(z) + theta(h - z) - 1.0, 0.0, 1.0)      # beide Wände
++    nl = int(_WAND_LAGEN)
++    if nl >= 2:
++        li = np.minimum((xi * (nl / 2.0)).astype(int), max(nl // 2 - 1, 0))
++        for l_ in range(int(li.max()) + 1):
++            m_ = li == l_
++            if m_.any():
++                mw = (th[:, :, m_] * wq[m_]).sum(axis=2) / wq[m_].sum()
++                th[:, :, m_] = mw[:, :, None]
++    T = _TW + (_TM - _TW) * th                                  # (nt, nh, nz)
++    e0 = _D1 * np.exp(-_A1 * (T - _D2) / (_A2 + T - _D2))
++    fl = np.where(T > _T_FEST, _ETA0 / e0, 0.0)                 # gamma / gamma_isotherm
++    tw = np.exp(ls)[:, None]
++    u = _cross_u(tw * (1.0 - xi)[None, :] / _TAUS)              # (ns, nz)
++    g = u * ((1.0 - xi) * wq)[None, :]                          # z' * gamma_iso * d xi
++    q_iso = g.sum(axis=1)                                       # (ns,)
++    q = np.einsum('thz,sz->ths', fl, g)
++    F = q / np.maximum(q_iso, 1e-300)[None, None, :]
++    F = np.clip(np.nan_to_num(F, nan=1.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
++    return (F, float(lt[0]), float(lt[1] - lt[0]), float(lh[0]), float(lh[1] - lh[0]),
++            float(ls[0]), float(ls[1] - ls[0]))
++
++
++def _wandschicht_faktor(tab, t_eff, h, tau):
++    """Trilineare Interpolation der Tabelle in (log t_eff, log h, log tau_w).
++    Unter der kleinsten Tabellenzeit läuft der Faktor mit sqrt(t) gegen 1."""
++    F, lt0, dlt, lh0, dlh, ls0, dls = tab
++    nt, nh, ns = F.shape
++    t_eff = np.maximum(np.nan_to_num(np.asarray(t_eff, dtype=float), nan=0.0,
++                                     posinf=1e9, neginf=0.0), 0.0)
++    a = np.clip((np.log(np.maximum(t_eff, 1e-300)) - lt0) / dlt, 0.0, nt - 1.000001)
++    b = np.clip((np.log(np.maximum(h, 1e-300)) - lh0) / dlh, 0.0, nh - 1.000001)
++    c = np.clip((np.log(np.maximum(tau, 1e-300)) - ls0) / dls, 0.0, ns - 1.000001)
++    ia = a.astype(np.int64)
++    ib = b.astype(np.int64)
++    ic = c.astype(np.int64)
++    fa = a - ia
++    fb = b - ib
++    fc = c - ic
++    r = np.zeros(len(a))
++    for da, wa in ((0, 1.0 - fa), (1, fa)):
++        for db, wb in ((0, 1.0 - fb), (1, fb)):
++            for dc, wc in ((0, 1.0 - fc), (1, fc)):
++                r += wa * wb * wc * F[ia + da, ib + db, ic + dc]
++    t_min = math.exp(lt0)
++    klein = t_eff < t_min
++    if klein.any():
++        r = np.where(klein, 1.0 + (r - 1.0) * np.sqrt(t_eff / t_min), r)
++    return r
++
++
++# ---------- Iteration 1: erstarrter Anteil mit Wärmeübergang ----------
++# Die Verdichtung S folgt laut Materialblatt 8 dem erstarrten Anteil. Bisher wurde die
++# Schichtdicke mit 0.73*sqrt(alpha*t) (Wand sofort auf 45 °C) und einem Faktor 0.6
++# geschätzt. Mit dem Wärmeübergang HTC = 5000 W/(m²K) unterschreitet die Oberfläche
++# 134 °C erst nach etwa 0.04 s; bei kurzen Füllzeiten ist der erstarrte Anteil also
++# fast null. Hergeleitet, keine neue Konstante; der Faktor 0.6 entfällt.
++_ERSTARRT_HTC = True
++
++
++def _erstarrte_tiefe(t):
++    """Tiefe (m), bis zu der die Schmelze nach der Kontaktzeit t unter 134 °C liegt.
++    Halbraum mit Wärmeübergang: theta(z,t) = erf(zeta) + exp(-zeta^2)*erfcx(zeta + H*sqrt(alpha t)),
++    zeta = z / (2 sqrt(alpha t)), H = HTC / k, theta = (T - T_wand) / (T_masse - T_wand)."""
++    t = np.maximum(np.nan_to_num(np.asarray(t, dtype=float), nan=0.0, posinf=100.0,
++                                 neginf=0.0), 0.0)
++    tt = np.exp(np.linspace(math.log(1e-3), math.log(100.0), 240))
++    sq = np.sqrt(_ALPHA * tt)
++    Hh = _HC / _KL
++    th_f = (407.15 - _TW) / (_TM - _TW)
++
++    def theta(z):
++        ze = z / (2.0 * sq)
++        return erf(ze) + np.exp(-ze ** 2) * erfcx(ze + Hh * sq)
++
++    lo = np.zeros_like(tt)
++    hi = 0.75 * sq               # isotherme Wand: 0.73*sqrt(alpha t) ist die obere Schranke
++    for _ in range(60):
++        mid = 0.5 * (lo + hi)
++        kalt = theta(mid) < th_f
++        lo = np.where(kalt, mid, lo)
++        hi = np.where(kalt, hi, mid)
++    tief = np.where(theta(np.zeros_like(tt)) < th_f, lo, 0.0)
++    return np.interp(t, tt, tief, left=0.0)
+ 
+@@ -1241,2 +1377,18 @@
+ 
++    # ---------- Iteration 1: Tabelle für die abgekühlte Wandschicht ----------
++    # wand_tab = None ergibt den Rechenweg von Runde 9.
++    wand_tab = None
++    ftau_e = np.ones(M)      # Lastanteil der Hauptwände (für die Wandschubspannung)
++    if _WANDSCHICHT:
++        try:
++            wand_tab = _wandschicht_tabelle()
++            if not np.all(np.isfinite(wand_tab[0])):
++                wand_tab = None
++            c1_ = np.clip(np.nan_to_num(corr, nan=1.0, posinf=1.0, neginf=0.2), 0.2, 1.0)
++            ftau_e = np.clip(0.63 / (1.63 - c1_), 0.2, 1.0)
++        except Exception:
++            wand_tab = None
++            ftau_e = np.ones(M)
++    tauw_e = np.zeros(M)     # Wandschubspannung je Element (aus dem letzten Druckfeld)
++
+     # ---------- Runde 8, Baustein B: Faktor auf die Randschicht ----------
+@@ -1334,4 +1486,20 @@
+         hf = np.maximum(h_e - 2.0 * delta, 0.1 * h_e)
++        # Iteration 1: abgekühlte Wandschicht statt erstarrter Schicht
++        wand_f = None
++        if wand_tab is not None:
++            try:
++                s_lev = _LEV * np.cbrt(_ALPHA * a_e * h_e)
++                t_lev = s_lev ** 2 / (math.pi * _ALPHA)
++                t_eff = np.minimum(age, t_lev)
++                wfk = _wandschicht_faktor(wand_tab, t_eff, h_e, tauw_e)
++                if wfk.shape == (M,) and np.all(np.isfinite(wfk)):
++                    wand_f = np.clip(wfk, 0.02, 1.0)
++            except Exception:
++                wand_f = None
++        if wand_f is not None:
++            hf = h_e
+         # Runde 6, Ä1: Formfaktor (form_e = 1 ergibt Runde 5.1)
+         kel = hf ** 3 / (12.0 * eta_e * h_e) * corr * form_e
++        if wand_f is not None:
++            kel = kel * wand_f
+         # Runde 7, Baustein B: Stufen nach relativer Dicke
+@@ -1374,2 +1542,13 @@
+         gam = sfak * hf * gn / (2.0 * eta_e)
++        # Iteration 1: Wandschubspannung für die Wandschicht-Tabelle (gedämpft)
++        if wand_tab is not None:
++            try:
++                tw_neu = 0.5 * ftau_e * h_e * gn
++                tw_neu = np.where(np.isfinite(tw_neu) & (tw_neu > 0), tw_neu, tauw_e)
++                tauw_e = np.where(touched,
++                                  np.where(tauw_e > 0,
++                                           np.sqrt(np.maximum(tauw_e * tw_neu, 0.0)), tw_neu),
++                                  tauw_e)
++            except Exception:
++                pass
+ 
+@@ -1380,2 +1559,4 @@
+         cool = (_TM - _TW) * np.minimum(0.5 * dfc, 0.4)
++        if wand_tab is not None and _WAND_OHNE_KUEHL:
++            cool = cool * 0.0
+         rate_e = (hf * gn) ** 2 / (12.0 * eta_e * _RHOCP)
+@@ -1571,5 +1752,19 @@
+     age = np.clip(T0 - x * T0, 0.0, None)
+-    dl = 0.73 * np.sqrt(_ALPHA * age)
+-    fz = np.minimum(1.0, 2.0 * dl / np.maximum(h_node, 1e-6))
+-    ff = 100.0 * 0.6 * float(np.sum(vol_node * fz)) / Vtot
++    ff = None
++    if _ERSTARRT_HTC:
++        # Iteration 1: erstarrte Tiefe mit Wärmeübergang, ohne den Faktor 0.6
++        try:
++            dl = np.asarray(_erstarrte_tiefe(age), dtype=float)
++            if dl.shape == (n,) and np.all(np.isfinite(dl)):
++                fz = np.minimum(1.0, 2.0 * np.maximum(dl, 0.0) / np.maximum(h_node, 1e-6))
++                ff_neu = 100.0 * float(np.sum(vol_node * fz)) / Vtot
++                if np.isfinite(ff_neu) and ff_neu >= 0.0:
++                    ff = ff_neu
++        except Exception:
++            ff = None
++    if ff is None:
++        # Regel bis Runde 9
++        dl = 0.73 * np.sqrt(_ALPHA * age)
++        fz = np.minimum(1.0, 2.0 * dl / np.maximum(h_node, 1e-6))
++        ff = 100.0 * 0.6 * float(np.sum(vol_node * fz)) / Vtot
+     S = float(np.interp(math.log(max(ff, 1e-4)),

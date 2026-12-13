@@ -1,0 +1,562 @@
+I'm planning around a tight tool budget: 12 analysiere calls per iteration, each capped at 600 seconds. A solver run takes roughly 90–180 seconds per part, so one analysiere call fits only about 3 to 6 runs. I'll start by looking at what the data module offers, then lay out the next iteration's steps.
+
+I'm checking whether the thin areas are just edges and corners or actual thin walls, then looking at the pressure field and the conductivity at the junction near 00010392. After that I want to work on the S improvement. I'll first use an analysis call to see whether daten.ergebnis already holds saved solver results, so I don't have to rerun anything.
+
+
+
+I'll check what `ergebnis` returns per node, probably the solver's t values, with the default taken from the last measurement or the best one. Then I'll look at part 00010912 using the mesh and reference, computing the geometry features directly through `daten.funktionen(code)` and `_dicke_roh` without running the solver. My second analysis plan covers its bounding box, thickness distribution, gate thickness, and how I'll classify the nodes.
+
+I'm classifying the thin nodes as either edge/corner cases or real thin walls, and then checking the error for each class using the solver results. After that I'll look at where the thin areas stall in the fill times.
+
+
+
+I'm looking at this part's bounding box, about 79 by 19 by 19 mm, with thickness values of 19, 4, and 1.8 mm across different blocks. It's a rod-like shape with distinct regions, and the mesh has roughly 13,500 nodes and 70,700 tetrahedra, with only about 23% of nodes on the boundary, which seems unusually low given how widely the thickness varies. Next I want to understand the geometry along the long x-axis by taking slices and looking at the cross-sections.
+
+I'm planning to check how the cross-section area, the mean element size, and the reference and solver temperatures vary along the x-axis, so I'll bin the volume by slice and compare the averages for each bin.
+
+
+
+I'm sorting out the part's geometry: a roughly 19 mm ball or block at the gate, a 5×5 mm rod running from about x=10 to x=50, and a 19 mm cube at the far end. I'm now working through how the melt flows from the thin rod into that large end block and how the fill progresses along the axis.
+
+I'm comparing how Moldflow handles the melt jetting out of the thin rod into the large end block, forming a strand that shoots toward the far wall before filling outward radially. The solver, by contrast, seems to advance the fill as a plug along the axis, which is the difference I'm trying to pin down.
+
+I'm checking the strand's width against the volume it has to fill, which puts its cross-section near 10 mm in diameter, a bit wider than the 5 mm rod. I'm also weighing whether a strand like that has any physical basis in free-surface flow with no gravity or inertia, where the melt would more likely swell out from the orifice as a growing blob.
+
+I'm picturing the balloon picture now: a sphere tangent to the mouth wall, and at about 1.16 cm³ its diameter works out to roughly 13 mm, which would put the front about that far ahead of the orifice, close to the x=65 reading.
+
+I'm testing whether a hemisphere centered on the orifice fits the fill: at 1.16 cm³ it would have a radius of about 8.2 mm, which falls short of the reading at x=65. The centre fills faster along the axis than that hemisphere would allow, so the shape looks more like a tangent sphere, or something more elongated. I'm also checking the cross-section at x=55, where the centre is around 41–43% filled and the edge near 78–81%.
+
+I'm checking the fill near the mouth wall, which turns out to be filled last, with a median around 85%. That would mean the melt isn't spreading along the wall the way the solver's hemispherical front does, and I'm weighing how a no-slip wall with a growing blob at the orifice would behave instead.
+
+I'm working out the volume of a sphere-like front that grows as r³ with cos²θ weighting, integrating over the hemisphere to get roughly 2πR³/9. Solving that for the 1.16 cm³ volume gives the radius I'd expect if the melt spreads this way.
+
+I'm now checking the far-end slice, where the median fill is around 94% even though the centre only reached about 54%. The mouth-plane slice at x=51 sits near 85%, so the fill is finishing late on both end walls.
+
+I'm reading the fill pattern as a balloon growing from the centre of the block: the core gets filled first, and the wall and face nodes, including the far end slice, are reached last. That fountain-like lead of the core over the walls is what I'm trying to capture in a general model, and I'm considering how the wall lag would need to differ between thick and thin regions.
+
+I'm comparing the Darcy-style model, where conductivity scales with the local Poisson-based mobility factor, to the real Stokes picture. That scaling works exactly for unidirectional duct flow, so it's a lubrication approximation rather than a full momentum treatment.
+
+I'm checking how the solver's clipping of the mobility factor, with its 0.15 floor at the wall and 1.3 cap in the core, changes the exact duct-flow profile.
+
+I'm comparing the solver's front in the block against Moldflow's: the solver advances more like a plug, with only mild lag at the walls, while Moldflow sends a strand through the centre and fills radially afterward. The cross-section values at x=55 and x=65 make that difference clear.
+
+I'm estimating the node spacing from the slice node count, which gives about 1.1 mm and roughly 17 layers through the thickness, so the mesh is resolved enough. Then I'm checking the duct profile: for a 19 mm square, the peak-to-mean ratio of the psi field is about 2.1, but the solver clips the form factor to 1.3 and renormalises, which flattens the core toward a plug-like profile.
+
+I'm checking whether the thick-block flow is close enough to Newtonian for the profile to be nearly parabolic, which would put the centre-to-mean ratio near 2 and argue for F_MAX at 1.
+
+I'm noting that the solver's psi-based profile only reaches a peak-to-mean ratio of about 2 in thick, nearly Newtonian regions, so clipping the core to 1.3 flattens it too much. Even with a full profile, the centre would reach x=65 only around 62%, yet Moldflow shows about 50%, which means its core is moving roughly 4.7 times faster than the mean front. I think that points to developing flow from the small orifice.
+
+I'm thinking about why the blob grows freely from the orifice rather than filling as a plug, since it only meets the side walls later. The mouth-wall mobility drops toward zero while the centre stays high, which should produce the elongated lead I'm trying to match, though I'm not yet sure how strong that effect is.
+
+I'm checking how the wall-touching mouth region reduces the mobility, since the tensor weighting fades out over about one block thickness from the orifice. I'm also wondering whether the local thickness near the mouth, which is much thinner than 19 mm in places, changes how far that weighting actually reaches.
+
+I'm checking whether the zone that blends the mouth-wall weighting actually switched on for this part, and I plan to run the solver with instrumented output to compare its cross-section values against Moldflow's at x=55. The thicker regions near the orifice seem to be where the wall-thickness spread matters most.
+
+I'm now comparing the solver's thick-mass fill against Moldflow's: the solver seems to push too much flow into the thick masses beside the gate, while the thin 3 mm plate fills later than Moldflow shows. I'm trying to work out whether a free-surface balloon in the thick mass would actually draw less pressure than the solver assumes.
+
+I'm thinking the solver's thick-mass overfill may come from Darcy's missing entrance losses at the mouth, where Stokes flow would add contraction resistance. Rather than try to model every effect, I want to isolate one general mechanism and test it in the sandbox, with only a few calls left.
+
+I'm weighing a candidate fix for the thickness-profile problem: the 1.3 clip should give way to the true velocity shape in thick, low-shear regions, where the melt is close to Newtonian and the profile stays nearly parabolic.
+
+I'm considering a nonlinear treatment of the duct profile, where the local shape follows from psi relative to its centreline maximum, which would make the mapping from psi to the velocity profile depend on shear thinning.
+
+I'm working out a closed-form version of the duct profile: the form factor comes from the local psi ratio and an effective power-law index that depends on shear rate, so the profile shape would shift between Newtonian and shear-thinning limits. I could evaluate it once or update it at every step of the loop.
+
+I'm considering a test where the max-to-mean form factor goes up to about 2.2, with the upper clip raised to match, since the block's profile should be closer to a duct than the current 1.3 allows. Earlier experiments showed the form factor helps on the weak parts, so pushing it further might help more, and I'm thinking of running 00010912 first to see the effect.
+
+I'm considering a "dynamic" version of psi, solved only over the filled domain with zero at the wetted walls and a zero-stress condition at the free front. Near a mouth-wall the mobility would drop, but far from it, inside the growing blob, psi would rise, so the centre of the blob would stay fast.
+
+I'm considering a different approach to the psi field: solving it only over the filled domain, with zero at the wetted walls and a zero-stress condition at the free front. That would keep the mobility low near the mouth wall while letting it stay high inside the blob, which is the elongation I'm after. The catch is the extra Poisson solve each step, which would roughly double the run time.
+
+I'm weighing the runtime cost: the per-part budget is 480 s, and doubling the solve could push some parts over it. I'm considering updating psi only every few steps, or restricting the update to the resolved thick regions, to keep the cost down.
+
+I'm weighing two options: a simpler test of raising the form-factor cap to 2.2 to get a Newtonian-like duct profile, or a bigger change where psi is re-solved each step over the filled domain. The second would replace the current form-factor term in resolved regions, but it roughly doubles the solve cost, so I'd need to check it against the per-part time limit.
+
+I'm working out how to assemble the stiffness matrix for the dynamic psi: only elements whose four nodes are all filled would contribute, so the front nodes naturally get the zero-stress condition. Restricting it by masking unfilled nodes would wrongly impose psi=0 there instead, so the element weighting is the right approach. The per-step assembly cost should match the existing pressure assembly.
+
+I'm working out how the mobility should behave at the wetted wall, so that the front nodes still get the zero-stress condition. I'm considering assembling the stiffness only over elements whose four nodes are all filled, with partially filled elements taking a floor value, so the wall-adjacent fill can still advance.
+
+I'm checking whether the dynamic psi changes anything in a thin plate with a flat front: a parabola already meets the zero-stress condition there, so the static and dynamic fields would match. The difference would only appear near a curved front, like the fountain flow at the mouth, so I'll keep the floor and move on to the blob.
+
+I'm looking at the blob's psi values: they grow large inside the cavity, far above what the rod or the thin plate carry, so the pressure drop in the blob is negligible. That means the blob's shape will be set by the mobility distribution, high away from the mouth wall and low near it.
+
+I'm weighing whether the blob's elongation actually explains the weak parts in general, since a mobility that is high away from the wall and low near it should produce the shape I want, though I can't confirm the 15 mm figure without running it. This looks like the physically principled route, since unwetted walls shouldn't brake the melt, but I still need to check the thickness-variation evidence before trusting it across the board.
+
+I'm now weighing whether the flow into the thick mass is really limited by the mouth, since in a Stokes free-surface flow the pressure inside the mass is near zero, just as in the plate, so the split between the two paths isn't obvious from pressure alone.
+
+I'm weighing a quick F_MAX test against a larger change, a dynamic psi solved only over filled elements, which would need the pressure-style assembly each step. Before committing to the bigger build, I'll first check the cheap variant on 00010912.
+
+I'm checking how the static form-factor term scales each element's stiffness, and I'm considering a dynamic version where each element is weighted by the ratio of the per-step psi to the static psi, so the form factor adapts as the fill advances.
+
+I'm going to test a ratio-based variant: scaling each element's stiffness by the dynamic-to-static psi ratio, so the mobility adapts in resolved regions. The catch is that the cap on the form factor could interfere with the scaling, so I need to check that before running it.
+
+I'm thinking about how to write the residual in terms of the dynamic psi: taking the dynamic psi where it's above a floor, dividing by the viscosity, and blending it with the old stiffness using the form-factor weight, so that far behind the front it reduces to the static result.
+
+I'm weighing a ratio-based variant instead of clipping the profile: scaling each element's stiffness by the dynamic-to-static psi ratio, clipped to a fixed range. Far behind the front that ratio is 1, so the solver reverts to the current behaviour, and thin regions with zero weight stay untouched. That isolates the effect of the dynamic psi from the changes to the profile itself.
+
+I'm setting the ratio of dynamic to static psi as the scaling factor per element, with a small regularizing term so the near-wall elements where both values approach zero stay well-defined. For front elements with unfilled nodes I still need to decide how to average the dynamic psi over the filled nodes and compare it to the static value.
+
+I'm checking whether the ratio of dynamic to static psi could ever drop below 1, since the filled-subdomain solution should be at least as large as the static one, and I'm looking at how the difference behaves near the wetted walls.
+
+I'm checking the sign of the dynamic-minus-static difference near the front: where the unfilled region lies in a thinner area, the dynamic psi should come out larger, and where it lies in a thicker area, smaller. That means the ratio could dip below 1 in places, so I'm leaning toward clipping it to a range that starts at 1 for safety, or possibly somewhat below.
+
+I'm settling the front-element case: for partially filled elements I'll average both the dynamic and static psi over the same filled nodes, so the comparison is consistent. I'm also noting that the ratio should be clipped below at 1, so unwetted walls only ever raise the mobility. Then I'm checking whether a plate with a non-flat front still gives a ratio of 1.
+
+I'm checking how the melt behaves where the wall nodes at the front still lag behind the core. Elements touching unfilled wall nodes drop out of the fully-filled set, which could leave a thin tongue of core nodes with no nearby Dirichlet constraint and so a larger dynamic psi there, which is the fountain effect I'm trying to capture.
+
+I'm settling how to handle nodes that are filled but sit in no fully filled element: they get excluded from the ratio, and the element falls back to the valid nodes only. I'm now checking what happens when an element has no valid nodes at all, since a ratio of 1 there could create a visible jump next to a high-ratio neighbour.
+
+I'm checking a possible singularity: if a pocket of free nodes has no Dirichlet node in its connected region of fully filled elements, the system is pure Neumann and psi would blow up. The gate node being a wall node should keep the main region anchored, but I still need to see whether any isolated pocket can form at the front.
+
+I'm considering how to keep the stiffness matrix well-posed when some fully filled elements form islands with no wall node, since the system would then be singular. One option is to add a small mass-weighted term so the solution stays bounded, and I'm weighing how to pick that coefficient so the resulting cap has a physical meaning.
+
+I'm settling on a regularization for the singular case: a small mass-like term so the solve stays bounded, and I'm picking its coefficient so the resulting cap on the solution maps to a sensible multiple of the static maximum.
+
+I'm settling on a mass-like regularization so the system stays solvable when a fully filled island has no wall node, with the cap set relative to the static maximum. I'm also noting that the solve should converge quickly with a warm start, and now I'm starting to estimate what assembling the dynamic stiffness matrix will cost per step.
+
+I'm estimating the cost of the extra solve, roughly 30–60% more time per step, and noting that parts with no resolved thick regions would skip it entirely and stay identical. I'm also considering restricting the solve to elements with nonzero form weight, using Dirichlet values from the static psi at the subdomain boundary.
+
+I'm deciding whether to restrict the dynamic solve to the resolved subdomain with static values as boundary conditions, or simply solve the full domain and measure the cost first. I also need to work out how the dynamic psi interacts with the existing mouth zones and the gate-region treatment, since the zones may double-count the same physics.
+
+I'm weighing a cap on the dynamic-to-static ratio, leaning toward a high bound around 20 since the ratio can spike near unwetted walls. I'm also checking that scaling the conductivity by the ratio on top of the clipped form factor still yields a sensible dynamic psi in the blob.
+
+I'm weighing whether to keep the ratio approach for the first test, since scaling by the dynamic-to-static ratio on top of the clipped form factor gives a roughly sensible psi in the cube core. Then I'm turning to how the shear rate in the blob gets computed.
+
+I'm checking how the dynamic psi affects the effective viscosity in the blob: where the pressure gradient becomes tiny, the shear rate drops and viscosity settles near the zero-shear value, which seems physically reasonable for slow blob motion. I'm also noting that the fountain correction still relies on the static psi and will stay as it is.
+
+I'm setting up a dynamic-psi check inside the loop, right after the touched nodes are determined and before the conductivity is assembled. The weighted form factor per element has to be recomputed locally, since the solver scope doesn't have it.
+
+Setting up the dynamic solve inside the loop: I'm restricting it to fully filled elements, building the stiffness contribution from those elements only, and reusing the precomputed element-to-entry index so the assembly stays vectorized.
+
+Setting up the dynamic solve on fully filled elements, I'm building the stiffness contribution and its lumped mass, plus a small regularization term so the system stays solvable. Then I'm running the PCG solve with a warm start from the previous step.
+
+Writing the dynamic solve code...
+
+Writing the element-ratio code...
+
+I'm now checking how the ratio behaves at the front in a thick plate, where the core fills ahead and the wall nodes lag behind.
+
+I'm considering whether the thin core nodes in a fingering region might get an inflated ratio, since they don't touch walls and so carry high pressure-drop mobility.
+
+I'm weighing a ratio cap around 30 for numerical safety, and I'm looking at how to set the regularization coefficient so the capped psi stays physically sensible, since nothing in the Darcy picture directly limits it inside a free blob.
+
+I'm asking whether a Darcy-style dynamic psi can reproduce Moldflow's behavior of the blob advancing to about 15 mm at 1.16 cm³. The pressure source sits at the orifice where psi is near zero, and the flow emerges into a blob whose mobility grows away from the base.
+
+I'm weighing whether the zone tensors should also get the dynamic scaling, and I'm considering testing a variant where the conductivity inside them is multiplied by the same element factor.
+
+I'm planning to test the full variant set on the 912 part, with a few runs at roughly 40–90 s each. The next step is to swap the modified source into the solver via a string replacement on the code, then check whether the solver's return value gives me the comparison metric I need.
+
+I'm drafting the patch for the dynamic psi: adding constants for the benetzt-wall switch and the ratio caps, then a setup step before the main loop to prepare the weighted element data.
+
+Now I'm setting up the benetzt-wall dynamic psi inside the solver: the weighted wall factor per element, a regularization term, and the smoothing scale for the ratio.
+
+Writing the dynamic-psi patch for the solver: I'm adding flags and caps for the wetted-wall variant, then a setup step before the main loop. Inside the loop, I'm recomputing the dynamic conductivity scaling on fully filled elements and applying it to the conductivity.
+
+I'm now planning the comparison runs for the 912 part: a baseline check against the reference time, then a few variants with the dynamic psi and the zone settings toggled, measuring the absolute error, the front positions, and the cross-section times at x=55 and x=65.
+
+I'm weighing two test runs first, the dynamic-psi variant and the F_MAX-only variant, since each 912 run may take close to 90 seconds and I want to learn the timing before committing to more.
+
+
+
+The same `T4flat = T4.ravel()` line appears in two places, so I'll anchor the edit on the preceding `beruehrt` line instead. That previous attempt failed, so I need to be careful with the remaining 8 calls.
+
+
+
+Two runs took about 96 seconds together, so each run is roughly 45 seconds. The dynamic psi setting barely moved the x65 center value, which is still 76, and FMAX is unchanged too. I'm wondering whether the dynamic part was applied at all, since the value shifted only slightly, from 5.36 to 5.60, yet the blob isn't stretching. My guess is the resolution weight w_ben_e is small in the cube, and I'm starting to check how h_e and N_e relate there.
+
+Now I'm checking the element weights in the cube, where the resolution weight should come out to 1, so that isn't what's damping the dynamic effect. That leaves me wondering why the blob still advances as a flat plug, with the center running about 20 points ahead of the edges at x=60 while the dynamic psi changes almost nothing.
+
+I'm checking the lateral spread along the mouth wall, since the solver's flow there looks roughly hemispherical. A simple volume estimate, about 1.8 cm³ to reach the side walls, gives around 56%, which is close to the 62% at the edge that the solver reports.
+
+Moldflow's numbers point to a jet: a narrow column crossing the cube, with the far wall reached before the sides fill. That doesn't fit a Stokes-type solver with free-surface traction set to zero, so I'm wondering how the inertia setting or the free surface treatment could produce it.
+
+I'm noticing that the fluid leaving the orifice into an empty cavity feels like a strand, not a spreading hemisphere. With no traction on its surface and nothing pushing it sideways, it would simply translate as a rigid plug, which fits the jet Moldflow shows. I'm working out how die swell near the exit would change the strand's cross-section.
+
+Now I'm working out the strand's cross-section, which looks much wider than the orifice, so the die swell must be large, and I'm tracking how the front moves from x=55 to x=65.
+
+I'm working out the cross-section of the filled volume as it advances: about 40, then 70, then 116 mm² per step, so the front is slowing as it lengthens. That makes it look like a stretched blob, somewhere between a free jet and a hemisphere, much like the "Ei" form I used for the gate strand in round 9. The earlier measurements at the gate showed the same behaviour, and the mouth zones were only modelled up to a limited extent.
+
+Now I'm reconsidering the strand at the mouth: in a Stokes flow with zero traction on its surface, the extruded melt just translates as a plug, so the velocity is set by the orifice rather than by any pressure gradient. That means a Darcy-type model can't capture this part of the flow.
+
+Stuck on the remaining gap: a free Stokes strand carries no stress, so it translates as a plug, which a Darcy-type model can't reproduce. I'm considering an anisotropic conductivity zone that reaches the free length rather than 1.0·H, with lower transverse conductivity, so the strand can cross the cube before the sides fill.
+
+I'm checking how the zone's reach is set near the mouth, since the tapered weight depends on the local thickness, which is only a few millimetres there, so the zone would cover just a small region of the strand.
+
+I'm checking the remaining weights that shape the zone near the mouth: the depth-versus-width factor, the entrance and corner terms, and the thickness-based taper, before the resolution weight is applied on the elements.
+
+I'm working through the ellipsoid model of the zone: with the transverse factor at 1/3, the expansion is elongated, giving a volume of about 2.4 cm³ at 15 mm, which overshoots the 1.16 cm³ Moldflow shows. To match that tip position, the transverse half-axis would have to be about 6 mm.
+
+I'm estimating the lateral spread of Moldflow's strand from the half-width at each depth, which works out to roughly 0.17 to 0.23 of the axial growth. Translated into a tensor, that ratio would suggest a transverse factor near 0.04, far lower than the 1/3 the zone currently uses.
+
+I'm now asking what a true Stokes solution looks like for a point-like inlet on a wall into a half-space, with a free surface and zero traction. The blob's growth depends on the flow inside it, where the source sits on the wall and no-slip holds there, so the simple ellipsoid ratio from the gate strand may not carry over to this finite-size orifice.
+
+I'm checking the point-source estimate, where the velocity falls off as cos²θ/r², which gives a blob about 2.4 cm³ at 15 mm. Moldflow's 1.16 cm³ is well below that, so its strand must be narrower and more jet-like than the ideal point-source picture, likely because of the finite orifice and the peaked rod profile.
+
+I'm weighing whether a more physically grounded model could give the extrudate's lateral spread directly, rather than tuning the tensor ratio in the zone. I could test smaller transverse factors and longer reach in the 912 cube first, though this zone logic is shared by the gate and other mouths, so any change would affect those too.
+
+I'm comparing the orifice's lateral spreading with the point-source picture, where the velocity decays as cos²θ/r². Moldflow's lateral growth is only about 0.2 of its axial growth, and its tip slows as the blob grows, so the strand looks more like a blob than a pure plug. The point-source model predicts a much larger volume at 15 mm than Moldflow shows, so the real strand must be narrower.
+
+I'm checking whether Moldflow's tip really moves at a steady speed once the initial phase is over, since the point-source estimate runs ahead of it early on and then falls behind. The per-step volume increments work out to a strand of roughly constant cross-section, about 11 mm across, moving more like a plug than a spreading blob.
+
+I'm working out the strand as a constant-diameter plug, about 10 to 11 mm across. At roughly 100 mm² per unit of length, the strand needs about 1.9 cm³ to reach the far wall, which matches Moldflow's center value there. After it hits the wall, the fill should spread radially. The open question is how to get that plug-like axial reach from a Darcy-type tensor zone that starts at the mouth, with β much smaller than one.
+
+I'm considering whether a tensor zone with much smaller lateral conductivity, inside a cylinder matching the strand's radius, could keep the flow from leaking sideways near the mouth. The elements just outside that region would still be covered by the distance-based zone, so the leak path seems closed. For 912 I'd test a smaller transverse factor (0.1 and 0.03) with a longer reach, and check a couple of other parts with mouths too, since the effect elsewhere is unknown. I'm not yet sure this explains the weak fill across the whole model.
+
+I'm weighing whether the strand's physics matters for the mass-versus-plate timing: the fill into a thick mass depends on the pressure at the mouth, so a change in the strand zone might not shift that flow much.
+
+I'm considering a plug-like strand model with a very small lateral conductivity, so the flow doesn't leak sideways near the mouth. I'd test a few smaller transverse factors with a longer reach on the 912 cube first, then check whether other parts with mouths react the same way.
+
+I'm considering that after the strand reaches the far wall, a static tensor zone covering the whole free region around the axis would restrict lateral flow throughout the cube, which Moldflow's balloon-like spread around the strand center doesn't show.
+
+Now I'm weighing a cylinder model: if only the axial direction conducts well, the pressure evens out along x and the flow spreads radially, which looks more like Moldflow's Rand values at x=55 to 65 than an isotropic plug does. A stronger, longer zone might reproduce that for the 912 cube, so I'm planning to check how the zone's weight w_tap is computed from the local thickness H near edges and corners.
+
+I'm going to run four variants on the 912 cube, starting with a transverse factor of 0.1 and then trying 1/3 with a longer reach of 1.0 to 1.5. Each run takes about 45 seconds, so the whole set should finish in roughly three minutes.
+
+I'm going to run two more variants on the 912 cube, C with β=0.1 and reach 1.0 to 1.5, and D with β=0.03 on the same reach. I'll also run variant C on parts 00010392 and 00010432, since each of those takes around 75 to 80 seconds.
+
+
+
+The cube seems to get no zone constants in 912, so there's no mouth zone active where rod meets cube, and only the gate zone changed. That would explain why the mouth detection is failing there. I want to check what the jump condition actually requires at that edge.
+
+The regional thickness is a median over a 7.2 mm radius, so the jump at the cube's edge gets smeared out: along x the values climb gradually (2.5, 2.7, 2.7, 4.1, 4.6, 7.9, 9.8, 11.3, 12.2) and never show a 1.5× step. The rod is also thin, about 2.0 to 2.7 mm, and the cube's near-edge values sit around 10 to 12 instead of 19. That explains why the mouth isn't detected in 912. Detection here is brittle: the β=0.1, R=1.0, 1.5 setting helped 392 (3.19 → 2.95) but made 432 worse (3.21 → 3.39).
+
+I'm weighing a Brinkman-style model as a physically motivated alternative, since it would blend the friction-dominated thin-gap behavior with viscous spreading in wide cavities and naturally allow jets. I'm setting that aside, though, because solving it needs a coupled vector velocity system with pressure, which is too heavy for this code and the runtime limit.
+
+I'm now considering a cheaper surrogate than the Brinkman model: an anisotropic conductivity tensor built from the local inflow direction, applied only near unwetted walls at the front. The direction would come from the velocity in the upstream filled neighbor, with a blend factor that shifts toward confinement where walls are wetted on both sides.
+
+I'm weighing whether the freeness measure can work without detection: the ratio of the dynamic psi values would tell confined gaps from free blobs, and the tensor's direction could be set once, when an element first gets wetted, from the upstream velocity. That's attractive but heavy, since the tensor would need assembling for many elements each step.
+
+I'm thinking about whether the freeness measure still works once the strand reaches the far wall, since the fluid would then be confined between two walls 19 mm apart and the psi ratio could land somewhere in between. I'm also weighing the cost of assembling a direction-memory tensor for many elements each step, and I only have about six analysis calls left to settle it.
+
+I'm weighing whether a dynamic "strand" model could replace the brittle mouth detection: each element would get a flow direction set once when it first wets, with an anisotropy weight tied to how free the fluid is.
+
+I'm weighing whether the freeness ratio can separate thick-plate flow near the front from a free strand, since near the front the ratio is probably modest, around 1 to 2, and a free strand should push it well above 3 to 5. The open question is whether that distinction means I should apply anisotropy in thick-plate regions at all, given the direction memory and low lateral conductivity.
+
+I'm checking whether the anisotropy from the flow direction would hold up at the mouth, and how the freeness ratio behaves there. The rod's confined flow gives the same psi on both sides, so the first elements past the mouth should show a clear jump in the ratio.
+
+The freeness check based on the psi ratio won't fire early on, because the static psi inside the cube near the mouth is also capped by the mouth wall while the blob is still small. So the ratio stays near 1 until the blob grows large enough to feel the side walls.
+
+I'm now asking whether the psi ratio can serve as a freeness measure, and it looks like it can't: near the mouth, the static psi is also capped by the mouth wall while the blob is small, so the ratio stays near 1. A better signal is lateral freedom, meaning whether there are unfilled, non-wall nodes perpendicular to the flow direction near the front, since a free strand would have open space on its sides while a plate front would be flanked by filled neighbors and walls.
+
+I'm weighing whether a Stokes-flow argument can tell a free blob apart from confined flow: with no walls to push against, the pressure in the blob should be nearly zero, so the front velocity would depend only on tiny pressure gradients and spread isotropically. The inflow's velocity field would then stay smooth and continuous as it leaves the rod.
+
+I'm trying to define when the stream counts as laterally free, since viscosity should keep a free blob moving straight rather than spreading. The pressure-based psi ratio won't work for that, so I'm looking for a different local signal.
+
+I'm weighing whether the stream's width can be tracked along the flow: comparing an element's thickness with the upstream stream's width might flag a mouth-like expansion without explicit detection.
+
+I'm considering a transported "stream width" field: when a node fills, its width would be the smaller of its local thickness and the upstream width plus a small spreading term. The freeness of a node would then be read off as how far that width falls short of the local thickness.
+
+I'm defining a transported stream-width field: each newly filled node takes the smaller of its local thickness and the upstream width plus a small spreading term. The freeness then follows from how far that width falls short of the local thickness, giving a value near 0.74 at the mouth that decays with distance.
+
+I'm checking whether the transported stream-width idea holds up after the strand hits the far wall, where the cube fills radially. Newly filled nodes would take the smaller of their local thickness and the upstream width plus spreading, with the flow direction taken from upstream, so the freeness value should decay as it spreads. Edge and corner nodes are thinner, so the min keeps their freeness at zero.
+
+I'm working out how strength of the anisotropy scales: the tensor factor would be reduced by the freeness value times the resolution weight, with a base value around one third. Since freeness in the cube stays at or below about 0.74, the effective factor remains at least 0.5, so the effect is fairly weak there.
+
+I'm settling on the freeness measure as a ratio of the cavity thickness to the stream width, with the anisotropy reduced only once the cavity is at least about 1.2 times the stream. That gives a clean ramp: the effect is full by 1.5 times and fades out at 1.2, so the 2 to 4 mm step is covered over roughly its first 0.4 to 0.8 of the thickness.
+
+I'm settling on c ≈ 0.3 so the transported stream width reproduces the existing mouth zone extents for a 1:2 step. For the rod-to-cube jump, the anisotropy would stay fully active along the whole cube axis, and I still need to decide whether the base strength should be the current one third or something lower.
+
+I'm checking the numbers: with the growth rate at c=0.3, the ellipsoid tip lands around 61% of the volume instead of 75%, which is closer to Moldflow's 50%. Then I'm trying to tie the spreading rate to β, since a point source would link the lateral growth to the square root of β, which gives a tighter relation than the current fixed value of one third.
+
+I'm weighing whether the stream width should be tracked forward along the flow, with the growth rate tied to the anisotropy strength β. A point-source argument would link the lateral spreading to √β, which would make the two parameters consistent, though the existing gate-zone data pulls the other way. I'm leaning toward a self-consistent pair with β around 0.04 to 0.1, and I'm aware this change also touches the gate zones.
+
+I'm weighing whether to keep the existing mouth zones or swap them for the dynamic stream-width tensor, with one option being to apply it only where the static zones are inactive. I'm planning to implement both variants behind a switch and compare them, since the replacement carries some risk for the cases that already work.
+
+I'm weighing a static precomputation of flow directions and stream widths against a dynamic approach, and leaning toward dynamic since nodes fill in order. Per-node loops won't work, so the update has to be vectorized per step: after each inner fill loop, I'd pick out the newly filled nodes and set their width from the filled-before neighbors, running a couple of passes for nodes whose neighbors were all filled in the same step.
+
+I'm settling on a way to propagate stream width: for the newly filled nodes, I'd take the minimum over their already-assigned neighbors of the neighbor's width plus the spreading term, rather than an average. That's a per-edge minimum that a plain sparse matrix-vector product can't express, so I'd use a scatter-style minimum restricted to edges from new nodes into assigned ones.
+
+I'm weighing how to carry the stream width forward from upstream, and whether a plain average over filled neighbors is good enough. The lateral spreading case is the tricky part, since a node beside the strand would inherit a slowly growing width and could still read as free.
+
+I'm settling on the direction memory: nodes in confined regions take the actual flow direction, while free nodes inherit their direction from upstream neighbors so the strand keeps its orientation instead of spreading sideways.
+
+Now I'm checking how the inherited direction would behave at the far wall, where the strand stops and the stream has to turn sideways. The stagnation nodes there would still read as free and point toward the wall, so the lateral conductivity stays reduced and the pressure in the strand builds, pushing the lateral expansion along the whole strand length through elements with the weakened sideways conduction.
+
+I'm checking whether a stream width that grows at a fixed rate c is physically justified, since in ideal Stokes flow the spreading would be zero. If c is set to zero, the width just holds at the mouth value and never recovers downstream, which fails over a long thickness. So the spreading rate has to come from the flow itself rather than be assumed.
+
+I'm settling on a spreading rate of about 0.3 so the stream width recovers downstream instead of staying pinned at the mouth value, with the reach scaling with the remaining gap to the walls. That fits the redevelopment length I'd expect from the existing zone rationale.
+
+I'm settling on the starting width at the gate: rather than treating it as a point inflow, I'd initialize it to the local node thickness so the gate keeps its existing handling, and the prefilled cloud nodes get the same treatment. I also still need to compare the node thickness against the element-averaged values to make sure the two agree.
+
+I'm now working out how the per-element direction tensor should be handled over time: whether each element's tensor is fixed once it first activates, or recomputed every step. Recomputing it for all active elements would be costly in the cube, where there can be tens of thousands of them.
+
+I'm now settling how each element's direction and coherence get computed from the filled nodes at each step, with a per-element weighting that drops as the stream widens toward the cavity size. The element stiffness is being built by blending the regular element matrix against the anisotropic term.
+
+I'm settling the element-level side now: the anisotropic term gets blended against the regular stiffness, and I'd switch off the static mouth zones by raising their minimum edge threshold so the dynamic stream width is the only active effect there. I still need to decide how the direction at each newly filled node is taken from the local flow.
+
+I'm working out how the pressure gradients feed into a node-level velocity direction: summing the element contributions touching each node, with the sign flipped so it points toward the newly filled node. Then I'd inherit the direction from already-assigned neighbors by averaging their stored directions weighted by the spreading value.
+
+I'm questioning whether the direction memory is even necessary, since each node could just take the actual flow direction at the moment it fills. At the strand tip that direction points forward, while on the blob's lateral sides it points sideways, which would favour lateral conduction there. A radial flow from a point source would then be self-consistent, with the tensor aligned to the local radial direction everywhere.
+
+I'm checking whether direction memory is really needed here, since a purely radial flow would make the tensor have no effect. Inheriting the rod's axial direction at the mouth should keep the lateral nodes pointing along the strand, and that only matters where the thicker region is actually resolved.
+
+I'm setting up the per-node update that runs after each fill step, keeping a copy of which nodes were filled before the inner loop so I can identify the newly filled ones. For those new nodes I'm about to work out their stream width and direction from the neighbors that were already assigned.
+
+Next I'm working out which element contributions touch the newly filled nodes, so the per-node flow direction can be computed from the pressure gradients, then I'm inheriting directions from already-assigned neighbors over a few passes for any nodes left unresolved.
+
+I'm now computing the per-node inherited direction and stream width for newly filled nodes, averaging over already-assigned neighbors in a few passes with sparse matrix products, and falling back to the actual flow direction for any node left unresolved.
+
+I'm now checking whether a node that sits near an edge or corner, where its thickness comes out small, could make the neighbouring interior nodes look like they are free to flow. That would create a false mouth along the plate, so the thin-node case needs to be excluded.
+
+I'm checking how the edge-node thickness holds up near corners and plate edges, since interior nodes there should still give a reliable ratio. I also want to see how the psi-based profile interacts with the static zone, where the form term was replaced inside the zone.
+
+I'm keeping the form term as it is, since near the mouth wall the lower form factor already slows lateral spreading. The fountain correction stays untouched too. For the assembly, I'm adding a second dynamic term to the tensor only for elements that are active, built from the direction gradient and scaled by how filled they are.
+
+I'm adding a second dynamic term to the element assembly, so the assemble routine can pick up extra per-element contributions from the active elements. I'll pass those in through shared variables that get set at each step, so the closure sees the latest values.
+
+I'm weighing whether the positive off-diagonals in the anisotropic stiffness could push the unfilled-node flux negative, and I'll clip it to zero as the existing zone already does. I'll start with the existing beta of 1/3 and test a smaller value like 0.1 if needed. I'm also checking how the cube's node thickness comes out at the center.
+
+I'm checking whether the thin edge nodes could make the interior look free to flow, and it looks like the edge-thickness effect stays small there. Inside the cube most of the volume should carry the reduced lateral conduction, with the thin region near the side walls being the exception.
+
+I'm weighing the expected behavior on the 912 case against the rest of the test set, since the cube's interior should look roughly uniform along x, as the Moldflow reference values do. Then I'll run the slower parts with thick regions, like 765, in the batch after the 912 check.
+
+I'm setting up the constants for the dynamic flow term, then planning to test the 912 case first, and afterward a batch of other parts.
+
+I'm adding a second dynamic term to the element assembly, built from the direction gradient of active elements and scaled by how filled they are, and I'm planning the setup for the solver loop.
+
+Setting up the per-node direction and width for the newly filled nodes, working outward from the already-assigned ones.
+
+Next I'm filling in the per-node bookkeeping: for each element I'm working out how many of its nodes are already filled, then using that to weight a flow-direction average. The static-zone weighting gets applied to the element's active strength, and the result goes into the assembly before the next solve.
+
+Continuing the code for the directional term in the per-element assembly, where active elements get their flow direction averaged from the filled nodes and weighted by how filled they are.
+
+Still writing the directional stiffness term for the active elements...
+
+Setting up the solver's shared variables for the directional stiffness term: sid, sinv and sdL get defined in the solver scope so the assembly closure can read them, and they stay unset until the term is actually built.
+
+I'm now setting up the per-node flow direction for the newly filled nodes, taking the pressure-gradient contributions from the elements touching them and building a weighted average of those directions.
+
+Still writing the directional update for newly filled nodes...
+
+Still writing the per-node update for the newly filled nodes...
+
+Still writing the per-node update for the newly filled nodes, where the fallback values get set for anything left unresolved after the neighbor passes.
+
+I'm checking the interior nodes' effective conduction: the per-layer increment along the strand tip should be somewhat smaller than the nominal edge length, since neighbours point in several backward directions. I'll keep the simple estimate for now, and lateral nodes will inherit the strand's +x direction.
+
+I'm checking how the mouth wall around the orifice in the cube gets its thickness, and whether it matches the face-center values near the ball. Then I'm looking at the case where a thin plate feeds a thicker rim, with flow entering the rim across its width and the rim's thickness setting how far the flow can travel.
+
+I'm checking how the rim's thickness shapes the flow: a thin plate feeding a thicker rim should send flow across the rim width, and along the rim the nodes should pick up direction from whichever neighbours are already filled.
+
+I'm checking whether the rim's longitudinal conduction stays reduced once the front has passed, since a filled rim behind the front could still carry pressure downstream.
+
+I'm realizing the anisotropy is a flaw here: once the area around an element is fully wetted, the free-strand reduction should no longer apply, since the flow is confined and should behave isotropically. So the reduced conduction shouldn't persist behind the front, and I'm considering a fade based on distance to unfilled nodes, or a dynamic psi, to relax it over time.
+
+I'm weighing a time-based cutoff for the anisotropy instead of a neighborhood-averaged fill field, since the latter would mean extra solves every step. The idea is that an element keeps its reduced lateral conduction only for some duration after it fills, and then relaxes to isotropic.
+
+I'm going to test the permanent anisotropy as is on the 912 case first, since the static mouth zones are inactive there anyway. Then I'll run the variants with β at 0.1 instead of 1/3 to see how sensitive the result is.
+
+Still setting up the code for the directional stiffness term...
+
+Still writing the patch anchors for the solver loop...
+
+I'm setting the remaining pieces of the patch: the element-level term, the filled-node update, and the anchors in the solver loop, with names chosen so they don't collide with existing loop variables.
+
+I'm going to make the debug variant return the fill and direction arrays alongside the temperature result, so I can see the fill distribution inside the cube on the 912 run. That way I can check directly whether the anisotropy is behaving as expected before running the full set of variants.
+
+
+
+The dynamic strand now works, with the time dropping as β and c change. The center times are close to Moldflow's values. I'm checking h_node inside the cube, which looks lower than I expected near the mouth wall.
+
+Now I'm planning to check generality on the other parts, since β and c so far come only from part 912. I'll test two parameter sets on the weak parts, 392, 432, 042 and 789, and I estimate that the runs will take about 512 seconds, which is tight for the time limit.
+
+I'm planning the remaining runs around the time limit: the weak parts with one variant on all four and the second variant on two of them, then the good parts in a second call, with a few calls left for refinement.
+
+
+
+I'm comparing the per-part scores with the C condition: 789, 392 and 912 improve a lot, while 042 and 432 get noticeably worse. The mean with C is about 3.30 against 3.54 without, so it's better on average even though two parts clearly regress.
+
+I'm planning a debug run on parts 432 and 042 to see which nodes get worse with C, comparing errors on high- and low-fraction nodes. I have a few hypotheses, the first being that anisotropy left behind the front permanently cripples thick regions that were fed from thin ones, which might explain the early regressions in 432.
+
+I'm considering a fix for the regressions: an element should only stay "free" (not anisotropic) while the front is still nearby, so the anisotropy fades after the surrounding cavity fills. Tracking that directly is awkward because the element's own size doesn't give a useful scale. A better option is to smooth the filled indicator over roughly a thickness-sized neighborhood, which the existing smoothing operator already does with a length of about 0.75 times the element size.
+
+I'm considering whether the smoothing operator, solved with warm-started PCG, could give a thickness-scale estimate of how filled the neighborhood is, so that anisotropy only applies near unfilled space. The cost looks manageable compared to the pressure solve, and I'm working through how to map the filled fraction to a fade factor on each element.
+
+I'm weighing whether the regressions in parts 432 and 042 come from the anisotropy that persists behind the front, and I'm thinking about a fade that applies only while unfilled space is nearby. The smoothing operator at about 0.75 times the element size could serve as that thickness-scale neighborhood, though I still don't know if this is the real cause. I have four calls left, so I'm considering running a diagnosis and a test of the fade together.
+
+I'm setting up a fade for the anisotropy, using the smoothing operator's solve to get a local filled fraction, and I'm working out the per-step update and how to map that fraction to a factor on each element.
+
+I'm working out the weighting for the fade: with the smoothed filled fraction, the anisotropy weight should be near full within about half an element-thickness of the front and fall off quickly beyond that, and I'm weighing a sharper cutoff for the tail.
+
+I'm weighing a fade where the anisotropy tapers to zero about 1.7 element-thicknesses from the front, and I'm thinking the cube fill should stay anisotropic until the neighborhood is mostly filled. The element weight would then be the product of the usual factors times the average of that fade over the filled nodes.
+
+I'm now checking the geometry of part 432 to see whether its wall-thickness spread explains the regressions, comparing errors by region for the best and C variants. The plan is to look at where C made things worse, in time and by local filled fraction and thickness.
+
+I'm setting up the fade in the solver: it will use the smoothed filled indicator from the existing smoothing operator, with a per-step warm-started solve, and I'm adding a per-element free weight that is zero once the neighborhood is filled.
+
+Still writing the fade code...
+
+I'm checking the smoothing step's warm-started solve: the right-hand side is the filled indicator weighted by the node weights, so the solution is a local average weighted toward thicker regions. The tolerance is relative to the right-hand side norm, and the first step starts from zero, so the fade factor is initially full. Next I'm setting up the diagnosis and the fade variant.
+
+I'm checking the remaining cost of the fade's smoothing solve against the pressure solve, and it looks acceptable.
+
+
+
+Fade is helping in both cases, but both runs still trail the best ones. The gap opens early: in 432 the gate sits in the thin part at about 3 mm and feeds the thick region early, and there the thick nodes fill too late.
+
+I'm checking where the melt goes in C: the thick mass is underfilled early, and the thin regions fill too soon, which suggests the reduced lateral conductivity is cutting the mass's total intake, unlike Moldflow where the mass takes its share.
+
+I'm thinking the full axial conductivity keeps the tip near zero pressure, but if the strand hits the far wall, the lateral spreading runs through the β-reduced conductance, and that resistance pushes flow into other paths. In the 912 case nothing else is available, so there's no penalty, but in 432 the diverted flow explains the gap. Physically, Stokes stagnation spreading in a thick cavity should be cheap, yet in my model the thick mass conducts like a thin plate because of the β scaling, so I'm weighing whether a different tensor formulation would fix that.
+
+I'm considering whether to boost the axial conductivity rather than cut the lateral one. Scaling the axial term by 1/β would keep the lateral flow Darcy-like while removing the resistance along the strand direction, so the thick mass wouldn't lose its intake. For 912 the blob shape stays the same, and for 432 the intake along the direction would be enhanced rather than diverted.
+
+I'm weighing whether the static zone's reduced lateral formulation is fine as is, since it's already been giving improvements. For the thick nodes in 432, the boosted version would probably fill them about right on average, though the per-node error stays large. The catch is conditioning: boosting the axial term by 1/β makes the system stiffer, so the iterative solve would likely need more iterations.
+
+I'm planning a variant that boosts the axial term rather than cutting the lateral one, and I'm lining up test runs on the weak parts across the remaining calls. The time budget is tight, so I'm weighing how to split the parts between calls.
+
+I'm planning the next call: testing the boosted-axial variant with β=0.05 and c=0.15, with fade, on the weak parts 432, 042 and 912, and I'm considering whether adding 789 fits the time budget, since the last four runs took under five minutes including overhead.
+
+I'm weighing a boosted-axial variant against the fade variant and figuring out which to test first with the remaining time. The plan is to run the boost on the weak parts, 432, 042 and 912, plus one more, and keep a second variation in reserve for 432 and 042, with the choice between plain boost and a boost with different β and c still open.
+
+I'm considering whether the boost should also feed into the shear-rate and viscosity calculation, since the axial boost would make the pressure gradient along the strand very small and push the local viscosity up there.
+
+I'm going to run the boosted-axial variant on 432, 042, 912 and 789, plus one extra run on 432 with different β and c, keeping the whole batch within the time budget.
+
+
+
+I'm checking the β=0.05 boost run, which came out much worse on the same parts (432, 042, 789, 912), so the damage isn't from reduced intake but from boosting thick masses too much. E2 with β=0.1 improved 432 to 3.04. Results look sensitive and part-dependent, and I'm now looking at part 789 in the reduce variant.
+
+I'm weighing why the dynamic effect misfires in 432 and 042 but works in 912: the thick region sits right beside the thin gate, and the existing gate treatment may already cover it, so the two effects double count there.
+
+I'm considering whether to keep the dynamic strand away from the gate, since the existing gate treatment may already account for inflow there. Another option is to seed the gate node with the thickness of the surrounding thick region rather than the thin gate value, though that depends on how the node heights are derived.
+
+I'm now thinking the gate node may sit on a corner of the thick mass, where the ball thickness comes out small, so the dynamic strand starts thin and then fires spuriously inside the thick region. That would explain the misfire in 042, where the gate is around 4.65 mm. A better starting value for the strand might be the local thickness of the surrounding mass, not the thin gate value.
+
+I'm now considering whether to suppress the dynamic strand near the gate entirely, since the corner-like nodes there could seed a too-small starting thickness.
+
+I'm considering a cutoff based on path distance from the gate, scaled by the regional thickness there, or else seeding the gate with a more representative thickness. A more principled alternative is to treat a node's stream width as a robust cross-section thickness rather than its raw ball thickness, so corner artifacts near an edge don't count as confinement.
+
+I'm considering a max-propagation pass that spreads each node's thickness to its neighbors, so corner artifacts near the gate don't seed too-small stream widths. The existing `_dicke_felder` repair could serve the same purpose, but I haven't tested it and it would cost time.
+
+I'm weighing whether a max-dilation pass on the thickness field would cover the corner artifacts near the gate, but it would also thicken real thin features beside thick regions. A gate-specific treatment might be cleaner, and I have only two calls left to test it.
+
+I'm weighing three options: accept variant C or D even though the good parts are unknown, try a milder parameter set, or suppress the dynamic strand near the gate by weighting it with distance from the gate against the nearby thick region's thickness.
+
+I'm now reasoning that at part 042 the gate acts as a point source in a thick wall, so the stream there should spread as wide as the growing blob rather than being limited by the thin gate node's thickness.
+
+I'm working out the gate node's stream width: a point source in a thick wall should spread like a growing blob, so its width tracks distance from the gate rather than the thin corner-artifact thickness, which would shut the dynamic strand off close to the gate.
+
+I'm checking whether seeding the gate node with infinite width helps, but the neighboring corner-artifact nodes near the gate would still feed small widths into the first thick region, since the gate sits where the thickness is only about 4.65 mm against a mass of about 17 mm.
+
+I'm adding a floor to the stream width so it can't drop below the distance from the gate, since a point source spreads roughly like a growing blob. That floor would be inactive once a node is far enough from the gate, so it only affects the region right around the injection point.
+
+I'm now weighing a path-based gate region instead of a distance-based floor, since a floor on stream width would switch off the strand in distant thick areas too. I'm considering a radius around the gate set by the thickness of the reachable thick region, though that leaves the cutoff's exact definition unresolved.
+
+I'm settling on a gate-specific suppression: the radius around the gate would be set by the thickness of the thick region there, roughly 17 mm for part 042 and 19 mm for 912. Inside that radius the dynamic strand would switch off, fading out to 1.5 times the radius, which would leave only the gate ball affected in 912. For part 432 the suppressed zone would be a smaller band, since its thick region is about 12 mm.
+
+I'm now sketching a more principled version: track a per-node stream width that grows from the gate like a point source, so the gate's influence spreads with distance instead of following the thin corner-artifact thickness. That would be a floor tied to distance from the gate, but it has to be transported along the fill rather than applied everywhere, or it would shut off the strand in distant thick regions too.
+
+I'm comparing the strand width I've been using, around 0.15 to 0.3 times the distance, with the far-field point-source spread, which would be roughly 1.15 times the distance. Moldflow's own gate strand ratio of about 0.75 sits closer to the point-source figure than to mine.
+
+I'm checking whether a floor tied to distance from the gate could keep the strand from being switched off in distant thick areas, but as written it would kill the strand at far-off mouths, such as the cube in part 912. So I'm looking for a way to limit that floor to the region near the gate.
+
+I'm considering a gate-specific suppression: the dynamic strand's weight would fall off with distance from the gate, starting at a radius set by the thickness of the thick region near the gate, so only the nearby area is affected and distant mouths keep their strand.
+
+I'm sketching a gate-specific suppression: take R_g as the largest thickness among nodes whose inscribed sphere reaches the gate, and fade the dynamic strand out between R_g and 1.5·R_g. For part 432 that would give a zone of roughly 12 to 18 mm around the gate.
+
+I'm settling on a gate-specific suppression: the radius R_g is the thickness of the thick region around the gate, with the dynamic strand fading out between R_g and 1.5·R_g. Next I'd test this variant on the parts where the gate sits in a thick mass, then on the good parts if the time budget allows. I'm still unsure whether the fade should be on at all.
+
+I'm adding the gate-suppression variant "G" on top of the C parameters, since the fade seemed sensible and the β=0.05/c=0.15 settings were strongest on 912, 789, and 392. Next I'm sketching the gate-proximity term in the setup code, computing each node's distance to the start node.
+
+I'm checking the gate-suppression code now: an inside mask picks the thickness of the cavity around the injection node, and a linear fade scales the dynamic strand weight by distance from that node.
+
+I'm settling on a gate-suppression variant: the dynamic strand weight fades with distance from the gate, and inside the gate's cavity I'll reset the stream width to the full thickness so stale small widths from the corner artifacts don't leak into the fill.
+
+
+
+I'm re-checking the gate-suppressed cases: 432 and 042 come out unchanged, and 789 also shows no fraction above 0.5. The strand effect in 789 looks like it sits within about 7 mm of the gate, so I'm wondering whether the earlier corner artifacts were masking it.
+
+Fade on 912 looks like it's costing the most: 3.10 without it versus 4.40 with it, which fits my guess that permanent anisotropy during radial fill helps there. Since G only moves 912, the remaining question is whether the good parts stay put, which I can't predict for parts with mouths away from the gate.
+
+I'm settling on the last call: G without the fade (G0) on 912, since the fade seems to hurt there. The gate-suppressed parts 432 and 042 barely change either way, so I'm running G0 on those plus the good parts to check safety.
+
+I'm weighing whether the fade threshold is the culprit: once the cavity is roughly 60–70% full, smoothing over about 14 mm would push the local fill fraction past the fade cutoff everywhere, so the remaining fill turns isotropic. The data points that way for 912, where keeping the anisotropy wins, but I can't say yet why the corners fill the way they do. I'll let the results on 432 and 042 decide whether the fade should stay.
+
+I'm weighing whether permanent anisotropy would be risky on parts with thick rims fed across their width, since that could leave the rim's flow conductivity cut down for good, while a fade would let it recover once the fill is underway.
+
+I'm reconsidering the fade: 912 runs 3.10 without it versus 4.40 with it, yet I still lean toward keeping it for safety on parts with thick rims fed across their width. Running both variants on the good parts would settle it, but I only have one call left, so I'll have to pick.
+
+I'm weighing whether to compare the fade variants directly on 912 with the last call, since the fade thresholds are the main open question and I can't diagnose the fill behavior without more data.
+
+I'm now weighing a third variant: the fade only kicks in once the neighborhood is essentially full (above 0.99), compared against the no-fade run on 912. If the later fade stays close to the no-fade result, it's the safer choice for parts with thick rims, and I'd check it on a few good parts in the same call.
+
+I'm deciding between the two fade variants on the last call: a later fade that only kicks in once the neighborhood is nearly full, tested on 912 against the no-fade run, with the good parts checked under that variant.
+
+I'm changing the fade so it only applies once the neighborhood is nearly full, which means roughly 1.6 to 2.9 times the element size from the front rather than the earlier, tighter band. I also want the fraction of the strand active on the good parts printed, to see whether the strand is in play there at all.
+
+
+
+I was surprised that the "ohne Ausklingen" setting on 912 gives 4.64, the same as the late fade, while the early fade gives 4.40. But the no-fade baseline is only 3.10, so the gap doesn't come from the fade itself. It seems to come from the gate suppression (wg) on 912, which makes me wonder how a 19.2 mm gate radius would produce that effect.
+
+I'm checking whether the gate suppression (wg) could explain the gap, by looking at how blending the b and h values changes the nodes near the gate. In the baseline, the gate ball values match the rod and the cube, so I'm still looking for another difference between the two setups.
+
+Checking the earlier 3.10 result: the strom settings in that call match the later one, so the configuration itself isn't the source of the gap. The only real difference left between the two setups is the wg lines in the post-processing step, which I still need to pin down.
+
+Checking the gate suppression values in the cube region, I expected wg to be 1 there, so the formula should match the baseline. The numbers still don't add up, so I'm now going back over the earlier runs to compare what actually changed between them.
+
+I'm now comparing the pre-processing in the earlier call against the current one, and the fade-related multiplication looks like the only change I can spot so far.
+
+I'm checking whether the wg-based cube values could really differ from the baseline, working through the distance math: the cube sits at 46 mm or more from the gate, well past the 28.8 mm threshold, so wg should be 1 there. The blend formulas match the original when wg is 1, so the remaining question is whether the rod nodes or the gate ball account for the gap.
+
+Still trying to see why the gate ball region would look unchanged, yet the cube results differ, and I can't find the cause by reading the code alone. I'm also wondering whether the 'ohne Ausklingen' result is deterministic at all, though the earlier runs aren't directly comparable.
+
+I'm checking whether the gate-ball region or the cube region accounts for the difference, since the cube sits well beyond the suppression radius and the blend formulas should match the baseline there. The code reads as identical when wg is 1, so I'm now pointing at the gate ball itself as the possible source of the gap.
+
+I'm comparing the earlier numbers: β=1/3 gave 4.85, β=0.1 gave 3.86, and β=0.05 with c=0.15 gave 3.10, while the gate-suppressed variants land between 4.40 and 4.64. That places the effective strand strength somewhere between the two higher settings, so something is weakening it in those runs.
+
+I'm checking the operator precedence in the blended b-value formula, where the gate suppression term and the baseline term combine. That part reads the same as before. Now I'm asking whether the gate suppression factor really equals 1 at the cube, since the gate start point sits where I assumed.
+
+Checking whether the fade settings could matter here: the no-fade and late-fade runs give identical numbers, which would only happen if the fade never really changes the cube fill, so I'm going back over how the fade flag is set.
+
+I'm now thinking about whether the cube region could be near the gate after all, since the bounding box starts close to the origin and the slice layout might put some of the cube inside the suppression radius.
+
+Now I'm checking whether the ball itself could carry a strand, since if the gate node's stored value is small, nearby ball nodes might land in the strand range even though the cube doesn't.
+
+I'm trying to settle which of the earlier runs to use as the reference, since I can't explain the gap from the code alone and I don't want to keep re-reading it. The cleanest known point is the baseline without gate suppression or fade, which gave 3.10 for the 912 setting.
+
+I'm lining up the candidate variants against the acceptance criterion: the no-suppression baseline averages about 3.30 on the 912 setup, the early-fade version about 3.35, and the late-fade version about 3.40. The good-part checks are incomplete, though. Only four of eight were tested for the late fade, and the early-fade results are unknown, so the risk is whether near-gate misfires could push a good part past 0.2.
+
+I'm weighing the two fade options against the acceptance criterion: the late fade is the safest tested choice, but the early fade measured better on the 912 part (4.40 versus 4.64). I'm leaning toward the early fade, since it makes the anisotropy less permanent and may limit the rim flaw on parts I haven't tested.
+
+I'm settling on the early fade thresholds of 0.05 and 0.25. Still, the gap between the 3.10 baseline and the 4.64 result with gate suppression is unexplained, so I'll flag it as an open question for the next iteration: where exactly the fraction differs on 912.
+
+I'm going back over the cube nodes again: their distance from the gate is at least 46 mm, well beyond the 19.2 mm radius, so suppression shouldn't touch them. I'm still stuck on what the ball region or the rod exit could contribute, and I haven't been able to recover what changed between the runs just from the code.
+
+I'm thinking the gap might come from the ball region rather than the cube. The rod nodes sit at 19 to 29 mm from the gate, so they should use the plain height value either way, which doesn't explain the difference yet.
+
+I'm checking whether the ball region could carry a strand: the diagnostics from the earlier runs show no strand activity there, with f at 0.00 near the gate, so the ball doesn't seem to explain the gap. That leaves the cube results differing for some other reason, and I'm looking at the per-node distance values next.
+
+I'm checking whether the solver could be nondeterministic, since the tree query runs with parallel workers and that might explain why the same settings give different cube results across runs.
+
+I'm checking whether the gate ball's far side could matter, since nodes more than 19.2 mm from the gate fall outside the suppression radius. The rod entry points sit in that range, so I'm now looking at how the gate ball's geometry lines up with them.
+
+I'm now wondering whether the return value change, where the solver output was switched to a tuple, could be what separates the 3.10 run from the later ones.
+
+I'm checking the rod nodes between x=10 and x=21, which sit outside the gate radius, so their blend should reduce to the plain height value in both runs.
+
+I'm running through the rod geometry again: nodes between x=10 and x=31 either keep the plain height value or follow the same recursion, so the two runs should match in the cube. That makes me suspect the difference starts in the ball, not the rod, and I still need to check that.
+
+I'm checking whether the rod's cross-section could explain the gap: node heights there range from about 3 to 5 mm, so some nodes sit well above the blended baseline of roughly 4.0 and would pick up a small amount of anisotropy in both variants. I'm now trying to see where that would land in the rod.
+
+I'm checking the rod and ball regions for anisotropy, but the rod is a simple 1D conduit and the gate node already has the plain height value, so the differences there look too small to matter. The ball nodes all seem to sit at the plain height value as well, so I still don't see where a 1.5-point gap could come from.
+
+I'm going back over the gate-suppression code to see whether the wg blend at the gate changes anything. With the gate radius at 19.2 mm, the blend evaluates to 1 there, so the result should match the baseline, and I'm checking the clipped fi term for the same reason.
+
+I'm wondering whether the rod's cross-section could account for the difference: its node heights vary enough that a small amount of anisotropy might appear there in one variant but not the other. Since the rod is a simple conduit, though, I doubt that would shift the cube result by 1.5 points.
+
+I'm still puzzled by the rod: its nodes show a slight anisotropy, but it's a simple conduit, so that shouldn't account for the gap. I'm now re-checking whether the gate radius really is 19.2 mm in effect, since that assumption is what makes the cube identical between the two runs.
+
+I'm settling on the early-fade configuration, since its measured mean of about 3.35 holds up across the parts I've tested. The current C setup carries a real risk, because the 432 and 042 parts already show misfires near the gate that could push good parts past the 0.2 limit.
+
+I'm weighing whether to go with the early-fade setup, since its estimated mean of about 3.35 across the tested parts looks solid and the 432 and 042 misfires make the current C configuration riskier. I'm also checking the runtime cost of the extra fade solve and the memory for the added matrices, and the try/except wrapping should keep unseen parts from failing outright.
+
+I'm checking the per-step cost of the fade solve: a few extra matrix-vector products per step, small next to the pressure solve, so it should be fine. The reduced formulation still gives a symmetric positive-definite system. Next I'll write the code into the working copy and mark the empirical constants and the gate-suppression values.
+
+Next I'm checking the tested configurations against each other, and the early fade wins with a mean of about 3.35 on the parts I've measured. The current setup carries more risk because the 432 and 042 parts already show misfires near the gate. I'm planning to write the early-fade code into the working copy now, marking the empirical constants and the gate-suppression values as tuned on the measured parts.
+
+I'm settling the constants now: the fade thresholds at 0.05 and 0.25 reproduce the earlier early-fade setup exactly, so I'm checking that the version I ran last time matches these values.
+
+
+
+I'm checking the working copy against variant G, which looks like an early fade, and now I'm moving on to the miss case.
+

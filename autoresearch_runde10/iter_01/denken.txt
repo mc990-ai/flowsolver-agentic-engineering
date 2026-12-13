@@ -1,0 +1,720 @@
+I'm starting by looking into the problem. I have a limited budget of 12 analysis calls per iteration, each capped at 600 seconds, and a solver run takes about 40 to 80 seconds per part. I'll begin by exploring the daten module.
+
+
+
+I'm noting that the previous analysis has been counted, and I need to be careful as I go. I want to switch to a more efficient way of exploring the problem.
+
+
+
+The stored result gives me the solver's last measurement, so I can look at the errors without rerunning anything. The real problem seems to be the physics: the solver treats each element as a Hele-Shaw gap flow with a scalar conductivity, while Moldflow solves full 3D Stokes, and a Darcy-style model on a 3D tet mesh is where the mismatch likely comes from.
+
+I'm weighing whether the wall-thickness estimate at interior nodes is the source, since the max-ball rule uses twice the distance to the wall or the nearest boundary value. I'm also checking the shear-thinning effect: with n≈0.325, the flow depends on gap height far more strongly than the Hele-Shaw h³, and the lagged, damped viscosity update may be failing to converge.
+
+The convergence estimate is the part I'm checking now: the lagged viscosity update contracts by about 0.84 per step with damping, so it should settle in roughly 10 to 20 steps, though the pressure solve also feeds back into the viscosity through the flow rate.
+
+I'm checking whether the convergence holds when the flow rate is fixed: with velocity fixed, the shear rate comes out independent of viscosity, so the fixed point should be immediate. Where flow splits between branches it gets more tangled, and I want to see how newly wetted front elements pick up their neighbors' viscosity and how partially filled elements handle the pressure gradient.
+
+I'm checking whether the thin and thick regions fail in opposite directions, since some fill too early and others too late. The open question is what a 3D Stokes solve captures that a Hele-Shaw model with scalar conductivity misses in thick, cavity-like parts.
+
+I'm checking whether the thin regions fill too late, and my guess is that the solver's entrance treatment at thickness jumps matters more than I'd assumed. Stokes flow adds an entrance pressure loss at junctions, roughly an extra 0.3–0.6 of the gap height in equivalent length, which a scalar-conductivity Darcy model does not capture.
+
+I'm thinking about why thick masses might be favored too strongly: the solver gives a boss the conductivity of its full thickness, so it fills as soon as the front arrives, even though the real supply comes through the thin wall. Without shear thinning the thick-over-thin preference would be weaker, which is why I'm checking whether the thick-region height is overestimated.
+
+I'm wondering whether the thick boss fills on arrival and draws flow away from the thin wall, which would explain why the thin regions fill late, though in Stokes the pressure there should look much the same. Since I can't inspect the fill visually, I'll pull numeric diagnostics from the weak areas and run a few more solves to see where the error actually sits.
+
+I'm planning to check the error by running diagnostics on the existing results first, then testing hypotheses with variant solver runs. The open question is whether the viscosity update, which takes one element-wise viscosity from the local shear rate, is what's going wrong across parts with large thickness variation.
+
+I'm checking the shear-thinning viscosity with the Schümmer representative-shear-rate approximation, which should hold to within a few percent, so that part looks fine. Next I'm looking at the front tracking and the wall-thickness estimate: a small error in h gets squared in the conductance, and with shear thinning the error grows further.
+
+I'm checking how the thickness-averaged correction works: the effective conductivity ends up close to the Poisson-smoothed pressure, so the thickness mostly enters through the smoothing radius and the shear rate.
+
+I'm checking whether the shear-thinning coupling is what drives the split, since removing it helps part 789 (2.86 to 2.24) and a milder exponent of -0.5 also helps a bit. In 789 and 392 the thin regions fill too late, while in 912, 432 and 042 they fill too early, and I'm wondering whether the thin-wall braking factor is responsible for the late-filling cases.
+
+I'm considering whether the thick regions are overweighted in the solver, with the shear-thinning viscosity making thin walls even harder to fill. Before designing more experiments, I want to see what the fill-order error looks like in these weak parts.
+
+Now I'm checking the shear-heating estimate: at these fill times and shear rates the temperature rise comes out to roughly 10 K, which the solver already caps at 25 K, so heating looks like a minor factor here. Still, I want to confirm that the fill-order errors don't come from elsewhere before I leave thermal effects aside.
+
+I'm now considering whether compressibility explains the timing error: at high pressures the melt compresses several percent, so downstream regions would fill later than a volume-proportional time predicts. The solver only applies a uniform time scaling, so I want to check each part's fill time against that expectation.
+
+I'm going to split the timing error into two parts: one from the fill order and one from a global time warp. Sorting both the solver's and the reference's fill times and comparing them quantile by quantile should isolate the warp. I'll also check whether the reference's filled volume grows linearly in time, since any curvature would point to density changes.
+
+I'm now thinking about whether the thickness algorithm itself is the source of the error, particularly on curved walls and in coarse meshes where the sample spacing is close to the wall thickness, which could throw off the ball test.
+
+I'm considering whether a direct measurement could settle this, since Moldflow's fill times let me compare front speeds locally, though I can't recover pressure from them.
+
+I'm thinking about whether the errors follow a consistent feature across parts rather than thin-versus-thick alone. I could regress the per-node timing error against local features like channel-likeness, shell-likeness, the stufen factor and the local viscosity, and check which signs hold in every part. The thin-late versus thin-early split so far doesn't settle it.
+
+I'm planning a diagnostic pass over all 13 parts using the stored results, with no new solver runs. It'll check whether the error is mostly a global time warp from compressibility, look at how the reference fill curve bends, and bin the per-node errors by relative wall thickness and other features.
+
+I'm going to try to pin down the cause by thinking about what the solver's fill-time error would look like under compressibility, and whether it's a global time shift or a difference in fill order.
+
+I'm checking the conductivity formula for consistency: for a slab the shear rate and the Hele-Shaw flow match the generalized model, so the trouble has to be somewhere else, likely in regions where the thickness field isn't well defined.
+
+I'm considering whether the mismatch comes from Moldflow's own mesh: with only a few tet layers through a thin wall, linear elements and no-slip at the wall nodes would underestimate the flow conductance there, so the reference fill times may be off rather than the solver.
+
+I'm checking whether Moldflow's own mesh could be the problem: with only a few element layers through a thin wall, linear tets with no-slip at the wall nodes would underestimate flow conductance, so the reference fill times might be off rather than the solver.
+
+I'm considering whether Moldflow's own mesh could be the source of the mismatch: with only a few element layers through the thinner walls, its discretization may underestimate flow there, so the thin regions would fill late in the reference rather than the solver filling them too early.
+
+I'm now wondering whether the thin-wall errors come from Moldflow's own mesh rather than from the solver's physics. With only one or two element layers through a thin wall, linear tets and no-slip at the wall nodes would underestimate flow there, so the thin regions could be filling late in the reference for a discretization reason. That would explain why the direction of the thin-region error flips between parts: it should track how many layers the mesh has through the thickness.
+
+I'm checking whether Moldflow's own mesh could be the culprit: if the thin walls have too few element layers, its linear elements with no-slip at the wall nodes would underestimate flow there, and the reference would be off rather than the solver. If the mesh came from a generator that guarantees several layers through the thickness, though, that explanation weakens, so I'd need to confirm how many layers these meshes actually have.
+
+I'm working through the stabilised P1-P1 discretization: with only N element layers through a wall, the linear interpolation underestimates flow, so the flux deficit grows as N shrinks. Since the power-law profile is plug-like with steep wall gradients, that deficit is worse for shear-thinning melt than for a Newtonian one, and the nonlinear viscosity makes the nodal-exact argument only approximate.
+
+I'm estimating the flux deficit for a coarse mesh with four layers through the wall: with nodal values at s = 0, ±0.5 and ±1, a trapezoid sum gives about 0.72 against an exact 0.80, a ratio near 0.90. Working through the two-layer case next.
+
+I'm checking the N=2 and N=3 layer cases against the empirical thin-wall factors of 0.6 and 0.8: a linear discretization through two or three element layers would give flow ratios of about 0.62 and 0.82, which lines up suspiciously well with those constants and suggests the thin-region errors come from Moldflow's mesh rather than the physics.
+
+I'm now checking whether the solver's mesh-independent psi correction, which removes discretization effects, is the wrong target, since Moldflow's reference does carry a real mesh-dependent mobility deficit that depends on how many layers sit through each wall.
+
+I'm now looking at the mobility as the FE discretization on this mesh would compute it, rather than applying the Netzkorrektur that removes mesh effects. The idea is to solve the discrete nonlinear power-law Poisson problem on the same linear elements and take its mean as the conductance Moldflow would actually see.
+
+I'm checking whether Moldflow's own discretization could explain the thin-wall errors: on a mesh with only a few layers through the thickness, the flow would be underestimated, and the question is whether that deficit matches the empirical factors. I'm now considering how to model the discrete, shear-thinning flux on the same linear elements as a p-Laplacian problem and compare it against the exact flow.
+
+I'm recalling that Moldflow's 3D documentation mentions special handling near the walls, possibly enriched interpolation through the thickness, and I think a Moldflow patent describes distance-to-wall thermal boundary layer functions, though I'm not sure of the details.
+
+I'm checking whether Moldflow's own mesh might explain the thin-region errors, and I want to test that directly: for each part, compare the direction of the thin-region error against how many element layers sit through the wall. I'd also fit the per-node error against that local layer count to see whether the sign tracks it.
+
+I'm now checking the thin-region errors by layer count: for each node, I'll estimate how many element layers sit through its local wall thickness, then compare mean signed and absolute error across those bins and the share of nodes in each.
+
+I'm planning a check on how the local layer count relates to the error: for each node I'd estimate the number of element layers through its wall thickness and compare errors across those groups. I'm also weighing a more local measure, the ratio of the solver's front slowness to the reference's per element, since it avoids carrying upstream timing errors into the comparison.
+
+I'm grouping the front-speed mismatch by layer count and by relative thickness, using medians since they're noisy, to see where the solver runs faster than Moldflow locally. I'll run this across all 13 parts in one pass, since it only needs geometry and no solver runs.
+
+
+
+I'm checking the error breakdown: the quadrature error is only about 1% of the total, so the discrepancy must come from how the elements are ordered or spread spatially rather than from the time warp. I'm also questioning the boundary-node share, since about 20% seems low for a mesh with four layers through the wall, where I'd expect closer to 40%.
+
+I'm now reasoning about the mesh itself: Moldflow tets are flattened through the thickness, so the element count through the wall understates the real layer count. If the mesher enforces a minimum of around six layers everywhere, the resolution deficit should be roughly uniform across the part, so it wouldn't explain the ordering difference.
+
+I'm now thinking about measuring the actual layer count directly, by counting hop depth from the wall nodes. If the mesh has around ten layers, the wall-node fraction of about 20% would fit, which would contradict my earlier assumption of six.
+
+I'm now checking the solver's wall-node arrival times against the data for case 912, where the solver fills the wall nodes early by about 4.4 while the core runs slightly late. The thin regions also show early arrival, and the thick mid-range shows faster flow than the thin region does.
+
+Now I'm looking at the mesh layer counts and the boundary-node fractions more closely, since a uniform through-thickness resolution would not account for the ordering difference. I'm also considering whether the solver's Darcy model, with its spatially varying permeability, would produce radial front expansion from the gate differently than Moldflow's Stokes-based flow in thick regions.
+
+I'm weighing whether Stokes and Darcy would diverge at all in a large cavity, since radial expansion seems set by mass conservation regardless of permeability. The real difference should show up where the flow resistance shapes the blob, which depends on the local thickness. To settle this I'll need more data, so I'm planning a few cheap experiments, starting with whether the empirical step rule distorts the thin regions in parts 789 and 392.
+
+Now I'm checking the 789 and 392 timing: the solver seems globally late by about 1%, which would explain most of the QQ error in those parts.
+
+I'm checking whether the solver's overall timing runs late, since the mean signed error is about +1.1% across all nodes even though the total fill time looks roughly right. That would point to the middle of the fill curve rather than the endpoint, so I'm comparing the cumulative node-volume filled against the reference over time.
+
+I'm comparing the solver's node arrival times against the reference, and the gap looks like it comes from where the node counts as filled. The solver marks a node full only once its whole control volume has filled, while the reference seems to mark it when the front passes its location, so the solver's nodes land later in the middle of the fill curve.
+
+I'm working out whether the front-node partial volume produces a consistent early offset across the parts, since it scales with front area relative to total volume. The earlier round treated that offset as intended, so I'm now computing the cumulative node-volume curve for each part to check whether it holds everywhere.
+
+I'm weighing the remaining timing bias, which accounts for roughly a percent of the error in the weaker parts and may explain only a small share of the ordering mismatch. The bigger question is where exactly the ordering error sits spatially, so I'm considering a coarse 2D error map for part 432 to see how it's distributed.
+
+I'm planning to map the error spatially: projecting the part onto its two longest axes on a coarse grid, and printing the mean signed error and thickness per cell. I'm also considering a compact ASCII output for the five weak parts, since the output length is limited and I may need to split them across calls.
+
+I'm going to reprint the truncated middle section in a compact form, along with the QQ curves and hop-depth counts, and then generate the spatial error maps.
+
+
+
+I'm going through the fill-time numbers across the short-fill parts, where the ratio T_s/t_v sits around 1.023 for almost all of them. That's much smaller than the roughly 1.1 to 1.65 range I'd expect from the fill formula at small T0, which makes me suspect the fz term in min(1, 2·dl/h) is what's flattening the result.
+
+I'm now estimating how much densification shrinkage each part should get, since the solver's flat ~1.023 ratio misses the spread in the actual values. Rough numbers suggest the error is roughly a fraction of a percent on average, and the correction depends on fill time and wall thickness.
+
+I'm working out the densification shrinkage from the thermal side: heat conducted into the wall over the fill time, giving a mean temperature drop across the part thickness. With a contact time of about 0.02 s and a 2.5 mm wall, that drop comes out to roughly 0.035 times the temperature difference before the next term is applied.
+
+I'm working out the remaining densification terms now: the heat conducted into the wall, which with the heat transfer coefficient limit comes to roughly 0.2 to 0.3 percent for part 789, plus the extra density change in the frozen layer and a small compression contribution from pressure.
+
+I'm comparing the densification figures across the parts, with roughly 0.97% for part 789 at a 0.04 s fill and values climbing to about 3.2% for the thin-walled 017 at 0.1 s.
+
+Checking the densification estimate against the 912 case: a 0.3 s fill gives a thermal layer of only about 0.15 mm on a 10 mm wall, which accounts for roughly 0.4% at most, well short of the 2.5% in the data. So something beyond thermal shrinkage is contributing around 2%, and the pressure term at 0.01% per bar would need about 200 bar to explain it. For 765, with injection pressure of only 18 to 26 bar, pressure compression gives just 0.2 to 0.3%, which doesn't close the gap either.
+
+I'm checking where the remaining densification of about 2% might come from, and I suspect Moldflow's coarse mesh matters: with around ten element layers across the wall, the first element layer spans a fixed fraction of the thickness, so it would show a thermal gradient even at very short times.
+
+I'm estimating the wall temperature effect on the first element layer, since a coarse mesh with about ten layers across the wall gives that layer roughly a fifth of the volume. If the wall nodes sit near 150 °C, the mean temperature drop there is around 60 K, which adds only about 0.6% on its own. The remaining gap would depend on whether the wall nodes fall below the melting point, where the solid density jump would enter.
+
+I'm now checking whether the wall-node time scale explains the leftover densification: with a 0.15 mm control volume and the 5000 W/m²K coefficient, the wall nodes would reach near-mold temperature in roughly 0.1 s, which lines up with the ~2% floor.
+
+I'm now estimating the wall-node cooling time for part 789: with a 0.125 mm node thickness, the time constant comes out near 0.08 s, so over the average 0.02 s contact the wall node only drops partway, giving a small density change before the melt contraction term applies.
+
+I'm checking the densification term against the fill time: a simple wall-node cooling estimate gives roughly 1% for part 789 and about 3.2% for the thin-walled 017, which seems plausible. The current predictor uses about 2.3% for every part, which could shift total fill time by up to 1.4% of T, so a better densification model might correct the weaker parts.
+
+I'm comparing the per-part errors between the solver and the reference timing, where most deviations are under half a percent. Averaged, the mean absolute error is around 0.5%, so a better densification model might recover roughly a quarter point at best. I'm also wondering how the reference cumulative volume looks at the halfway point, where it sits near 47 to 50 percent filled.
+
+I'm checking how the predicted densification should depend on the frozen fraction, using the binned reference values. The plan is to estimate the frozen fraction for each part first, then map it to the corresponding shrinkage, starting with part 789.
+
+I'm now sketching a better densification estimator: integrate the heat lost per unit wall area over the contact time, then convert that into volumetric contraction using the melt-to-solid specific volume change. The aim is to replace the flat ~2.3% predictor with something that depends on each part's wall thickness and fill time.
+
+I'm estimating the densification from the wall heat loss directly, using the wall area per volume and the integrated heat flux over the contact time, plus a small pressure term.
+
+I'm now running the thermal and pressure numbers for part 789: the wall heat flux over the short contact time gives only about 0.15% of thermal shrinkage, so the remaining 0.8% would need a mean pressure near 80 bar. Next I'm checking the same approach for the thicker 912 part with its 0.3 s fill.
+
+I'm checking the thermal part of the densification for the thick 912 case: over a 0.15 s average contact, the heat flux gives only about 0.15–0.2%, far short of the measured 2.5%. So the leftover ~2% in thicker parts looks like a mesh artifact, where wall-node control volumes carry a density jump that the plain thermal estimate doesn't capture.
+
+I'm working out how much of the wall-node volume gets the solid density jump, which I estimate at roughly 10 to 12 percent of the total volume for the thick 912 mesh. Then I'm setting up a lumped energy balance for the wall node, where its cooling time constant depends on its density, specific heat, node volume, and heat transfer coefficient.
+
+I'm estimating the wall node's time constant for the thick 912 block, about 0.3 s, and its steady temperature, which lands near 10 K above the mold. The conduction into the next node pulls it away from the pure boundary case, so I'm treating that slower approach as part of the picture.
+
+I'm weighing whether Moldflow's wall-node temperatures might be set differently than a simple lumped estimate would suggest. Around 150 °C on average would give only about 0.5% densification, well short of the 2.5% I'm trying to explain. The observed end-of-fill densities, 1.75% to 4.2% above the inlet value, match the fill-time excess, but I can't settle the solver's internals from first principles, so I'll fall back on an empirical fit.
+
+I'm weighing a physical model for the shrinkage: a thermal term from wall heat loss plus a pressure term, with a constant, fitted to the 13 parts. Next I'm listing each part's reference shrinkage, fill time, wall thickness and area-to-volume ratio, along with the wall-node volume share and time constant, to see which quantity actually tracks the measured densification.
+
+I'm weighing how much the end-of-fill densification error could account for: roughly half a point on the weakest parts like 789, and less on 432. Even an improved model would only trim the average error modestly, so it's a real but secondary contributor.
+
+I'm looking at the 912 case next, where the wall nodes at depths 0 and 1 fill well ahead of the core, with the offset reaching 8 to 9 percent of fill time in the thicker classes. That suggests the solver's flow front is too flat, with the walls leading instead of the core.
+
+I'm looking at the wall-node fill lag in the thick sections, where the core should advance ahead of the walls. A semicircular front over a 19 mm section would put the lag near 10 mm, roughly 10% of fill time on a 100 mm flow path. I'm also checking how the solver's flow-front correction, scaled by the form factor in thick resolved regions, might be underplaying that lag.
+
+I'm checking the wall-node lag in the thick sections against the core, since the solver's flow front seems too flat there. In 912 the walls fill too early by several percent of fill time, while the 432 and 806 thick regions show a smaller version of the same offset, and 392 only about one percent.
+
+I'm now looking at how the wall nodes in thick sections lag behind the core. Since velocity is zero at the walls, I'm considering whether Moldflow's fill time for those nodes depends on a lag distance set by the front shape, roughly half the section thickness or more.
+
+I'm working out how the wall nodes lag behind the core in the thick sections: if the front is roughly semicircular, the wall should trail the mean front by about 0.107 times the section thickness.
+
+I'm checking whether the wall-node offset in 912 comes from the lag correction I already have in the code, which gets halved in thick resolved regions, or from the flow pattern itself. The wall nodes run about 6 to 8 percent early against the core, far more than the correction would give, so I want to estimate how much the solver's local velocity differences could account for.
+
+I'm testing whether the wall-node time offset is consistent enough across parts to justify a general correction. For each wall node I want to compare its reference fill time with a core node at the same flow-path position, one half-thickness inward, and see whether the lag scales with thickness divided by front speed.
+
+I'm going to check the lag directly: for each wall node, compare its fill time with a core node one half-thickness inward, and convert that gap into units of thickness times slowness. I'll run this for both the reference and the solver, grouped by thickness class and layer count, to see whether the front shape actually differs.
+
+I'm going to compare the wall-node fill times against core nodes one half-thickness inward, and I'll check a quarter-depth point too, since a semicircular front would predict a much smaller lag there than at the wall. I'll print the median lags for both the reference and the solver, grouped by thickness class, in units of the local fill slowness and as a percentage of fill time.
+
+
+
+I'm comparing the wall-node lag against the core, which sits around 0.36 to 0.40 h·s in Moldflow almost everywhere. In the solver the normal regions come in around 0.30 to 0.42, but the thick regions drop lower, to roughly 0.17 to 0.37, and the solver runs consistently under Moldflow there.
+
+Now I'm checking the thick-region numbers in more detail: solver wall lag sits lower than Moldflow in each one, and the thin regions show the reverse, with larger lag in the solver. I'm considering whether the thin-region gap is just material filling in from the thick side, which would mean it isn't really a front-shape problem.
+
+I'm noting that the clip at 0.1·T caps the wall-lag correction, and in 912 the Moldflow lag is already 20–24% of T, so the limit is being hit there. I'm also wondering whether in a thick block the front is really a 3D blob rather than a simple front shape, which would mean the target for wall lag isn't purely a front-shape question.
+
+The solver's normal regions land about 0.04 under Moldflow, and the thick regions about 0.1 under. I'm considering a general fix that brings the wall-versus-core lag to about 0.38 h·s everywhere, thick regions included, and I want to check how the correction is currently computed, with the clip and the form and zone factors.
+
+I'm working out the wall-versus-core lag from the math: the correction scales with the square root of the fill term, so the wall-minus-core difference comes out to at most half an h·s. The solver's measured lag is around 0.33, well under that 0.5 ceiling, which suggests the simulation itself smooths out the lag, since uniform conductivity fills the nodes at the same position together. The fix would then need to restore something close to 0.5·sqrt(cbar)·h·s, with the side-wall factor pulling it lower.
+
+I'm weighing how the correction should behave so the total wall lag ends up near the Moldflow value of about 0.38 h·s across all thickness classes, rather than tuning the form factor by hand. The aim is the physically right correction, since the solver's net lag in thick regions currently falls to roughly 0.17–0.3.
+
+I'm weighing a blend: keep the solver's own through-thickness variation where it matters at the scale of the thickness, and only pull the wall nodes toward the target profile. Replacing everything with the smoothed thickness-averaged time would lose legitimate in-plane variation around corners and thickness jumps.
+
+I'm weighing whether to drop the form-factor damping and lift the 0.1·T clip, since the solver returns only the final time field, I'd need a variant that exposes the intermediate fill time and correction terms to test that offline.
+
+Next I'm instrumenting the solver to return its intermediate fill time and correction terms, so I can test post-processing variants offline, since the simulation itself is the expensive part.
+
+I'm planning to build a variant of the solver that returns its intermediate fill time and correction terms, by wrapping the post-processing in a nested function that takes the form-factor and clip settings as parameters. That way I can test several correction variants offline without rerunning the expensive simulation, though I'll need to watch for variables that get assigned inside the nested function and so become local to it.
+
+Now I'm checking whether the variables used after the simulation are all assigned before they're read, since wrapping that section in a nested function would turn any variable assigned inside it into a local one.
+
+I'm planning the next analysis run: an instrumented solver that returns intermediate fill times and correction terms, so I can try several post-processing variants offline without rerunning the simulation. I'll run it on a handful of parts, mainly the small-mesh ones, to stay within the time budget.
+
+I'm weighing whether to return a dict of arrays for a fixed set of post-processing variants instead of a closure, since a closure could fail to pickle if the solver runs in a subprocess. The variants I'm considering vary the form-factor damping, the 0.1·T clip, and an amplitude multiplier on the correction.
+
+I'm considering a variant where the through-thickness variation gets blended toward the smoothed thickness-averaged time with a mixing weight, and I'm weighing whether that's the right behavior for thick regions, where Moldflow shows a lag of 0.37 to 0.57 h·s while the solver shows essentially none.
+
+Checking the thick-region numbers for 912 again: Moldflow puts the mean wall lag near 20% of T there, while the solver's is around 12–15%, so the gap is in the walls of the thick block. I'm also considering whether the wall nodes there are following the standard no-slip fill pattern, which would point back to the front shape rather than the post-processing.
+
+I'm comparing the solver's normal-region lag of about 0.33 against Moldflow's 0.39, and the gap is larger in the thick regions, where the solver comes in around 0.17 to 0.31 against 0.32 to 0.43. I'm considering a few ways to close that, starting with setting the form-factor damping to zero so the full correction applies in thick regions too.
+
+I'm considering setting the form-factor damping to zero so the full correction applies in thick regions, since the solver's thick-region lag already sits below Moldflow's and the correction term should then be about 0.4–0.5 h·s. I'll test that alongside zeroing the zone correction, and also raise the 0.1·T clip to 0.3.
+
+I'm planning to return the intermediate fill times, correction terms, and geometry arrays from the instrumented solver, plus the standard output for checking, so I can rebuild any post-processing variant offline and confirm the replication matches before trusting it.
+
+I'm setting up the instrumentation: I'll save the intermediate arrays into a module-level debug dict right after the post-processing step where the correction is computed, and have the solver return that dict alongside the final output, with count checks on the source replacement.
+
+I'm checking how the post-processing correction is computed, step by step: the scaled fill-time term, the form-factor and zone weights, the clipping, and the final normalization to the fill time. I also need to save the zone flag so the offline replication matches the solver.
+
+I'm checking the metric against the earlier results, which matched, and then choosing which parts to run in a time-limited loop. The plan is to test a few post-processing variants offline, starting with the standard setting and then setting the form-factor damping to zero.
+
+Now I'm setting up the offline variants: the form-factor damping at 0 and the clip raised to 0.3, plus an amplitude scale on the correction.
+
+Now I'm instrumenting the post-processing step so the intermediate values (the correction term, the per-node fill-time weights, and the zone factors) get saved into a debug dict that the solver returns alongside its output.
+
+I'm returning a dict from the instrumented solver that carries the final output plus the internal arrays, so the post-processing can be replicated offline, and I'm considering whether the downstream call expects a plain array and would choke on a dict.
+
+I'm checking whether the solver's return value can be a dict as well as a plain array, since the caller might expect one or the other, and I want the code to handle both.
+
+
+
+The timing code never ran, so there's no measured number to go on. I'm dropping the timing idea and picking parts by size instead: 912, 392, 432, 806, 873, and 042, at an estimated 40–80 seconds each. Six parts could push past the time limit and lose everything, so I'm leaning toward five.
+
+Since the timing code never ran, I have no measured figure to rely on. The other thing I'm weighing is 042 and 789, which also matter, and an earlier note about the longest runtime at 325 seconds on another machine. I'm going with five parts.
+
+
+
+I'm checking a numerical probe: the differences are up to about 1e-3 relative, and for T=0.1 the check value is 6.9e-4, roughly 0.7%, so it isn't an exact replication. I suspect the `_DBG` values are captured at a different point than I assumed, and I'm also looking at how `nan_to_num` treats the `dts` array.
+
+The max difference might sit entirely at the start node, since `t_out[start]` is forced to zero. The correction variants barely change the result, so the wall lag isn't the main source of the error. The measured wall lag looks more like a 3D effect than a front-shape lag, and the `dts` values seem too small to matter after clipping.
+
+I'm working out why the `dts` correction is so small: the ratio is clipped to between 0 and 1 and is zero at the wall, where ψ vanishes, so the wall term stays at 0.39. Estimating the cube-root-style factor from the cbar values, the wall shift comes out near 0.21·h·s, well below the 10% clip.
+
+The wall lag in the solver might come mostly from the simulation itself, since the wall elements have a low form factor and fill late, rather than from the `dts` correction. If so, the correction would stay small, which would explain why changing the amplitude barely moves the error. I'm checking whether the slowness values are small enough to account for that.
+
+I'm now reasoning that the simulation itself may produce the lag, since wall-adjacent elements have low form factors and fill late, so the `dts` correction can't account for it. I'm also considering whether the wall-versus-core difference in the 912 case is really a flow-pattern effect, with the blob spreading from the gate and reaching the far walls last.
+
+I'm now looking at the 912 case in 3D, mapping coordinates relative to the gate, with the distance along the inlet normal as the main axis.
+
+I'm now breaking down the 912 case by where the melt sits relative to the gate, binning the mean times by distance along the inlet normal and by radial distance, to see whether the reference blob takes a different shape than the solver's. Since the goal is broader than that one part, I'm also comparing the local slowness differences across the thin and thick sections, where the solver seems to run faster in some places and slower in others.
+
+I'm comparing the 912 case against the other cases: turning off the step factor in 789 and 392 to see how the thin and thick regions respond, since the thin walls in 789 run late while 392's typical walls look fine.
+
+Thick masses seem to fill too early relative to the 3 mm walls in 392, while in 912 it's reversed: thick regions run late and thin ones run early.
+
+I'm comparing the thin and thick regions case by case, and the direction of the per-part error flips between cases. Cases 912 and 432 look low-shear and near the Newtonian plateau, while 789 and 392 look strongly shear-thinning, so I'm wondering whether the shear-rate regime explains the flip. Next I'll check where the Cross model's transition shear rate falls for this material.
+
+I'm comparing how the thin and thick regions respond to shear-rate sensitivity, and whether the solver's steeper thickness contrast at high shear explains the per-part errors. Turning off the shear-thinning term in the test runs helps some cases and hurts others, so the two effects don't line up cleanly.
+
+I'm considering whether the thickness sensitivity differs because of temperature effects: viscous heating in the thin, high-shear regions and wall cooling that makes the wall elements more viscous, especially since the first mesh layer cools quickly.
+
+I'm now estimating how much a frozen wall layer would slow the fill in thin versus thick parts. A layer about a twentieth of the element thickness on each side cuts the effective gap by roughly 10%, so the conductance drops to about 0.73 regardless of thickness. The cooling time, though, scales with wall thickness, so thin walls should freeze much faster than thick ones.
+
+I'm now seeing that the thin 0.8 mm walls have their wall nodes fully cold by the end of fill, so their effective gap shrinks by 10–20% and their conductance drops to roughly 0.6–0.7. That cooling scales with wall thickness, so this mesh-induced frozen layer would explain the empirical 0.6/0.8 thin-wall factors and the earlier density-S floor. The solver's current boundary-layer model, by contrast, uses a small physical thermal layer.
+
+I'm now testing a hypothesis that the reference method's thermal boundary handling makes thin walls less conductive over time, through a cold-wall layer and higher viscosity near the wall. The solver's thermal layer looks effectively inactive at these short times, so it wouldn't account for the difference. I'm checking whether that cooling effect, which depends on wall thickness, could explain the thin-wall correction factors.
+
+I'm testing whether the thin-region error tracks fill time: with a fixed 0.6 factor, the thin walls come out too late at 0.04 s and too early at 0.3 s, which fits the frozen-layer idea, though the 0.09–0.1 s cases are mixed.
+
+I'm now weighing whether the fill-time dependence fits a Fourier-type number, t·HTC/(ρc·h), since the earlier analysis didn't test that directly. I'm also asking whether the wall nodes cooling below the transition temperature, where the melt effectively stops flowing, could make MF's thermal boundary treatment differ from the solver's.
+
+I'm estimating the melt surface temperature over time from a convective boundary condition with HTC 5000 against a 45 °C mold, using the semi-infinite solid solution. At t = 0.01 s that gives roughly 175 °C at the interface, and I'm about to check how it evolves at t = 0.04 s.
+
+I'm estimating how the melt surface temperature falls with time at the mold interface, and at about 0.1 s the wall layer is still warm. The physical frozen layer stays under 0.05 mm, but the thermal layer that raises viscosity grows to about 0.16 mm, which is a meaningful fraction of a 0.8 mm wall.
+
+I'm checking how the wall cooling scales for thin versus thick walls: the thermal layer near the mold grows to about 0.16 mm at 0.1 s, which is a large share of a 0.8 mm gap but only a small share of a 3 mm or 10 mm one. So thin walls should get progressively more throttled as fill time increases, even before the mesh artifacts come into play.
+
+I'm looking at the solver's temperature treatment: it uses a bulk-mean node temperature, with cooling capped by the conductance ratio, so the mean drops only a few kelvin. The wall layer, where shear concentrates, is what matters for flow, so the mean-temperature approach may understate the effect.
+
+I'm deriving the fluidity for a generalized Hele-Shaw model, integrating z²/η over the gap with a per-layer viscosity. Since the shear stress varies linearly across the gap, I can invert the Cross model at each layer to get η from the local stress and temperature.
+
+I'm now writing the generalized Hele-Shaw conductance as an integral over the gap, with the shear stress varying linearly across it and the Cross model inverted per layer to get the local viscosity. The remaining question is how the temperature profile across the gap depends on contact time and the thermal boundary layer that develops as fresh melt flows past the wall.
+
+I'm now considering how the thermal layer in flowing melt develops near the wall. Since the fluid at the wall barely moves, it stays in contact with the cold mold far longer than the bulk, and the layer's thickness should scale roughly with the cube root of the distance from where the melt first touched the wall.
+
+I'm working out the thermal layer that forms in flowing melt near the wall, where the fluid moves slowly and stays in contact with the cold mold longer than the bulk. Its thickness should grow like the square root of the contact time, capped by a Lévêque-type limit set by distance from the gate, so the solver's delta formula might be approximating this with a frozen-layer coefficient.
+
+I'm now working out a physically based wall-layer fluidity factor, integrating over the gap with the thermal layer included, to replace the frozen-layer coefficient and the empirical stepped reduction.
+
+I'm estimating the wall temperature profile for a 2 mm wall at 0.05 s, where the thermal penetration depth is about 0.11 mm and the surface sits near 128 °C, and I'm about to work out how the temperature rises from the wall toward the bulk.
+
+I'm estimating how the viscosity in that cooled wall layer responds to shear: at 160 °C the zero-shear viscosity is about 7.5 times the bulk value, and in the power-law regime the effect on flow at fixed stress could be far larger than that ratio suggests, so I'm working through the scaling carefully.
+
+Working out the Cross-model inversion per layer: at a given shear stress the cold layer's shear rate drops roughly in proportion to the zero-shear viscosity ratio, so at 160 °C that is about 7.5×, and the reduction eases off as the layer warms toward 230 °C. That means the cooled layer acts as a much stiffer part of the gap, which could cut the effective gap by something like half.
+
+I'm estimating the stiff layer near the wall at t = 0.05 s, where the temperature drops to about 0.75 of the gap range at roughly 0.075 mm from the surface. Removing that layer from each side trims the effective gap slightly, and in the power-law regime that reduction in gap height is amplified by the flow exponent.
+
+I'm checking the wall-layer effect on flow: a thermal layer of about 0.075 mm per side at 0.05 s reduces the effective gap, and the power-law exponent amplifies that into a 20–35% conductance drop for a 2 mm wall. That would be a first-order effect, consistent in size with the empirical stepped factors, and it depends on contact time through the square root of time.
+
+I'm checking the frozen-layer formula: the Lévêque term gives about 0.07 mm, the conduction term about 0.04 mm, so the solver takes the smaller and the effective wall thickness drops to roughly 1.92 mm.
+
+Checking whether the "ohne Randschicht" test really shows no effect: a 12% drop in thin-wall conductance from the frozen layer should have shown up, yet abw stayed at 3.34. So either the conductance change is smaller in practice than the hand estimate, or the test didn't isolate the layer term.
+
+Next I'll test a stronger version of the delta term, about three times the current value, to see how sensitive the result is and which parts move in which direction. I'll also try the layered thermal-profile fluidity directly and compare it on the thin parts with the stepped factors turned off. I haven't checked whether this is worth the roughly 57 seconds per run yet, so I'm weighing that cost against the cheaper per-part comparison.
+
+I'm setting up three experiments on the five test parts: the standard run, one with the stepped factors switched off, and one that also swaps in a thermal-layer fluidity model. Each run takes about 57 seconds, so I'll keep the batch small and check the cost before committing.
+
+I'm working out the Lévêque limit on the thermal layer, using the wall shear rate and the distance from where cooling starts. The equivalent conduction thickness comes out to about 1.86 times the cube root of the thermal diffusivity times distance over the shear rate, and I want to match that to the transient penetration depth.
+
+Working out the conduction-limited thickness now: with wall shear rate γ = 6v/h and bulk residence time a, the Lévêque-type layer comes to about 1.02 times the cube root of α·a·h, and I want to compare that against the transient penetration depth sqrt(π·α·t_k).
+
+I'm defining the thermal layer thickness as the smaller of a conduction term and a Lévêque-type limit, then tying the wall temperature profile to that effective penetration time.
+
+I'm planning to build a precomputed lookup table over thermal layer thickness, wall temperature level, and stress level, since solving the Cross inversion per layer at every element and time step would be too slow.
+
+I'm planning a precomputed lookup table over thermal-layer time, wall thickness and wall stress, so the fluidity factor can be interpolated per step instead of solving the Cross inversion at every element.
+
+I'm weighing a viscous heating term that would be strongest right where the wall cooling happens, but a rough estimate at high fill rates puts the temperature rise in that layer near 6 K against roughly 100 K of cooling, so I'm setting it aside for now.
+
+I'm settling on the reference for the fluidity factor: the conductance will be h²/(12·η_e) scaled by a layered-profile correction, with that correction read from a precomputed table at the thermal-layer time, gap, and wall stress. The frozen-layer thickness, the separate cooling term, and the stepped factors drop out, so the thermal effect is carried only by the table lookup.
+
+I'm working out the thermal profile for the wall layer, treating it as a convective boundary on a semi-infinite solid, so the temperature near the mold depends on the heat transfer coefficient and elapsed contact time.
+
+I'm writing out the two-wall superposition for the temperature profile: each wall contributes its own erfc-based layer, and where they overlap I combine them so the total reduces correctly.
+
+I'm checking that scipy.special is an allowed module, which it is. Next I'm working out the shear rate at each point: at fixed pressure gradient the stress grows linearly away from the mid-plane, and I'll read the Cross inversion from a precomputed table in dimensionless stress.
+
+I'm working out the flow rate as the integral of z' times the shear rate across the half-gap, and I'm comparing the profile-dependent value against the isothermal reference. I'll tabulate that ratio as a function of thermal-layer time, gap, and wall stress, and scale the existing isothermal conductance by it.
+
+I'm weighing how to handle the stored wall shear stress for new or partially filled elements, starting from a typical value and smoothing it after each solve. I'm also noting that the fluidity factor depends on that stress, so the feedback should stay mild. Elements whose nodes aren't all filled get zero age, which keeps the factor at one at the flow front.
+
+I'm checking how the thermal treatment in the cooling term interacts with the new model, since the solver was tuned around the current approach. The cooling term depends on the contact age and the heat transfer coefficient at each node, so I'll need to keep that in mind before changing it.
+
+I'm checking the cooling term now: at the thin-wall case the bulk cooling works out to about 8 K, roughly a 12% bump in the viscosity, so the existing model already carries a mean-temperature effect. If the layered profile replaces that, I'd need to drop `cool` to avoid counting the heat loss twice, though the downstream melt may still carry upstream heat loss.
+
+I'm checking whether the layered thermal profile actually earns its keep, and I'm noting that removing the thermal layer and the temperature term costs nothing on the short-fill parts. They only matter for the 2.5 s fill, where the hot core still holds because the thermal layer stays thin compared with the gap. Now I want to see what value the correction factor takes across typical cases.
+
+I'm comparing the stiffness-based factor F for thin and typical walls against the stufen factors already in the code, since only relative conductances matter for the ordering. At about 0.05 s, F comes out near 0.59 for a 1.5 mm wall and rises toward 0.93 for 10 mm, which is in the same range as the tuned stufen values.
+
+I'm weighing a variant where the fluidity factor comes from a precomputed table over thermal-layer time, and I'm considering testing it in the sandbox against the stufen on/off cases on the weak parts.
+
+Next I'm setting up the code with a switch for the thermal-layer correction, so the variants can be toggled later.
+
+Still working out the Newton iteration for the Cross inversion...
+
+Still working out the Cross inversion, checking the convergence of the Newton iteration in log space.
+
+Still working out the Cross inversion: I'm checking that the Newton iteration in log space converges monotonically from below, and I'll add a clip on the stress range to avoid overflow.
+
+Still writing the wall-layer lookup table...
+
+Still writing the wall-layer lookup table...
+
+Still writing the temperature-profile and shear-rate code...
+
+Still writing the trilinear interpolation over the table...
+
+Still writing the interpolation helper and the solver-loop update...
+
+Checking the Lévêque estimate now: the local heat transfer coefficient scales with the cube root of the wall shear rate over the distance from the entrance, and I'm equating it to an equivalent penetration time to see whether the thermal layer can be reduced to a single age-based value.
+
+I'm checking whether the Lévêque estimate holds when the wall shear rate varies along the flow path, and I'm settling on using the local residence time times the local gap height as the penetration scale.
+
+I'm checking whether the Lévêque limit still holds once fountain flow is involved, since the wall layer at each position was laid down at its own fill time and then cools by conduction. I'll take the transient approach as the minimum of the two times, and for the front region I expect the melt age to be small, so the short time dominates there.
+
+Still writing the wall-shear stress term for the element, and I'm settling on the form with the main-wall load fraction.
+
+Still working out how the fallback flow-front elements should get their wall shear stress, since the gradient there is unreliable.
+
+Then I'm checking the edge cases for the table lookup: if the effective time falls below the table's minimum, it gets clamped, so the factor stays close to one for thin layers.
+
+I'm checking how the MF 3D mesh resolves the thermal layer, since the first wall layer is about 0.3 mm thick while the physical thermal layer at 0.05 s is closer to 0.1 mm.
+
+I'm weighing whether the thin, very cold wall layer in the fine mesh actually reduces flow more than the thicker, mildly cooled layer the mesh produces. Since the shear rate is strongly nonlinear in temperature and most of the shear sits near the wall in a power-law fluid, the outer part of the half-gap is what matters most.
+
+I'm working through how the first element layer in a 10-layer mesh dominates the flow, since the outer fifth of the half-gap carries most of the contribution in a power-law fluid. I'm considering a discrete fluidity model with linear elements through the thickness to better match how MF resolves the wall region, though it won't replicate the discretization exactly.
+
+I'm looking at how the first element layer carries most of the flow in a power-law fluid, so the wall-region representation matters a lot. I'm considering a 1D discrete model through the thickness, with linear elements and element-constant viscosity, to mirror how the 3D mesh resolves the wall.
+
+I'm now thinking about whether a discrete N=10 layer model would better match how the 3D mesh resolves the wall, taking the layer-averaged temperature and midpoint stress as the basis. I'll keep the continuous physical version as the first test and consider the discrete one as a later variant.
+
+I'm estimating how much the layer-averaged temperature in a coarse 10-layer discretization would reduce the first layer's contribution to flow, which carries most of the flow in a power-law fluid. That gives a factor of roughly 0.62, compared with about 0.77 for the continuous profile, so the discrete version reduces flow more strongly.
+
+I'm estimating how much a discrete 10-layer wall model changes the result, where the first layer's mean temperature drops the flow factor to roughly 0.81 even for a 10 mm wall, while the continuous profile gives 0.93–0.97. Which version matches MF is unclear, so I'll implement both as variants and let the data decide.
+
+I'm planning a discrete variant of the wall model, where the gap is split into N layers and each layer gets one mean temperature, with the within-layer shear integrated on a fine uniform grid so the isothermal limit stays exact.
+
+I'm adding a discrete layer option where the half-gap splits into N layers, each taking one mean temperature computed from the weighted profile, while keeping the within-layer shear integrated on the fine grid so the isothermal limit stays exact.
+
+Now I'm setting up the cross-flow velocity function, the wall-layer table builder, and the lookup factor, and I'm planning to build the table before the fill loop, wrapped in a try/except so it can fall back to None.
+
+I'm going with a discrete wall model where the first layer's mean temperature drives the flow reduction, and I'm adding a switch for the wall-layer option so the code can compare the two variants.
+
+Writing the wall-layer cooling factor into the conductivity term, with the layer dropped from the flow height when the factor is active.
+
+I'm adding the wall-layer switches and the modified conductivity block, with the cooling term zeroed when the wall-layer model is active. Next I'm writing the interpolation function for the lookup table.
+
+Still writing the interpolation helper for the wall-layer table, and I'm handling the edge case where the effective time is zero by forcing the factor to one.
+
+Still writing the fine-grained wall-layer blend: for elements nearer the front, where the effective time is below the table minimum, I'm scaling the factor toward one with a square-root ramp, which keeps it smooth there.
+
+Next I'm writing the table-building code for the wall-layer factor, where the lookup is computed once on a coarse grid in shear stress and layer thickness before the fill loop.
+
+I'm now planning a discrete layer variant: the half-gap is split into layers, each getting a weighted mean temperature from the quadrature points, and I'm checking that the grid has enough points in every layer. I'm also noting that the wall-node temperature in MF comes from the HTC boundary condition, so the layer mean of the true profile may differ from what MF reports.
+
+I'm settling on the layer-averaged wall model and working out the remaining pieces: the wall-layer factor, the table lookup, and how the switches combine. Since the factor multiplies the conductance on top of the viscosity iteration, the consistency with the isothermal limit holds.
+
+I'm now going to edit the code before the solver loop, so I'm placing the wall-layer functions and the table build, and writing the loop change that swaps the delta and conductivity block.
+
+
+
+I'm going to check the table values and the code quickly with daten.funktionen before running the solver, and I'll run the experiments in the same call. I still need to confirm whether daten.code() returns the working copy, so I'll search it for '_WANDSCHICHT'. The experiment covers parts 789, 392 and 432 across several variants, at roughly 57 seconds per run and at most 7 runs.
+
+I'm planning to run six solver experiments on parts 789, 392 and 432, comparing the wall-layer setting with and without 10 layers, and I'll also print table samples and per-run front-overlap and thickness-error diagnostics.
+
+
+
+I'm noting that with LAGEN=10 the results are nearly the same as the continuous case, so my hand estimate was off, and I'll drop LAGEN as a parameter of interest and keep it at 0. Comparing the wall-layer model without stufen, the 789 case improved from 2.86 to 2.59 while 392 and 432 came out roughly even, so it works about as well overall as the stufen rule and replaces an empirical rule with a derived one.
+
+The wall-layer model is roughly a wash against stufen overall, and it doesn't touch the real problem, which sits in the 392 and 432 error structure. In 392, the 3 mm walls run about 2.6% late while the 8.3 mm masses run 1.4% early, so the solver seems to push too much melt into the thick sections. I want to check whether the fill rate into those masses is limited by the thin wall feeding them, rather than by their own conductance.
+
+I'm weighing whether the junction between a thin wall and a thick mass is treated wrongly, since the element size and smoothing near that boundary could open the thin channel too early. I also want to consider whether the mass fills three-dimensionally from a slit in a way that Darcy would not predict, which could explain the slower fill.
+
+I'm weighing the same question from another angle: whether a thick mass fills more slowly than Darcy predicts because the melt arriving from a thin slit spreads out as a growing blob around the exit, with the far wall nodes filling last. I'm also considering whether the gate might sit in the thick mass instead, so that melt flows back out into the thin walls.
+
+I'm looking at why the thick masses in 392 fill early while the walls lag: if the melt shoots across the thick region as a strand from the gate, the far wall nodes of the mass would fill last, and the wall lag in MF looks consistently larger than in the solver for thick regions.
+
+I'm checking whether the lagging wall volume in the thick regions is what frees flow to advance the front into the thin walls, since that would give the normal walls their early fill in MF but late fill in the solver. A post-hoc correction can't fix that kind of volume-balance effect, so the lag has to come from the simulation itself, which suggests the near-wall form factor is the right mechanism but too weak at its current minimum. I want to gauge how large the correction would need to be.
+
+I'm working out how much volume the lagging wall layer actually holds: about 0.08h of mean lag across a semi-elliptical front, which for an 8 mm mass is roughly 0.64 mm times the front area. That is small next to the mass's total volume, and a post-hoc correction that zeroes the mean lag would leave the same volume bookkeeping in place.
+
+Now I'm planning a 2D ASCII map of the 392 nodes, projected onto the two largest PCA axes, with wall thickness, the reference and solver fill-time deciles, and the error sign in each cell, to see where the thick masses and their neighbouring walls disagree.
+
+I'm going to build a 2D ASCII map of the 392 and 432 nodes, projected onto the two largest PCA axes, showing wall thickness, the reference and solver fill-time deciles, and the error sign in each cell, so I can see where the thick masses and their neighbouring walls disagree. I'll run it on the standard R9 results without re-running the solver.
+
+
+
+I'm reading map axes 0 and 1 for 392: the left columns hold thick blocks, roughly 5 to 9 mm, at two row bands, while the rest is a plate about 3 mm thick with a hole in the middle. I'm checking whether the gate at column 14, row 12 sits on that thinner plate, and looking at t_ref near there.
+
+I'm comparing the solver's errors against the reference timing: it runs too early in the thick left blocks and too late across the plate to the right of the gate, especially in the upper middle and the bottom-right region. In the reference, the bottom-left block fills from the gate side toward the left edge, reaching it around 0.4–0.5 T, while the right plate fills later, around 0.5 T at column 30 and 0.7–0.8 T at column 36.
+
+I'm weighing the solver's faster fill of the thick left block against the slower plate, with the gate sitting about 4 mm from the block edge. The block's much higher conductance should pull the flow toward it, and I'm tracing how the supply from the gate splits between the two paths.
+
+I'm now weighing why the solver sends most of the flow into the thick block: with near-zero pressure at the slit exit, the pressure gradient pulls melt toward the block. In the reference, the flow split looks less extreme, so I'm questioning whether the blob growth inside the thick cavity changes that pressure balance.
+
+I'm working out why the solver sends so much flow into the thick block: the plate path from the gate to the block edge, about 4 mm away, sets the supply, and the solver's block-like thickness may be bleeding into the transition elements near the junction.
+
+I'm tracing how the solver's smoothing weights, proportional to (h/med)², pull the correction toward the thick block, and checking whether the resulting field matches the 12ψ/med² source once it's smoothed back.
+
+I'm checking whether the smoothing step drags the block's values into the plate's edge, since the weights favor the thick elements near the junction. The inflated thickness there would make the correction look right even when the plate's own values are off.
+
+I'm considering whether the Mündungszonen correction, which lowers transverse conductivity on the thick side of a thin-to-thick mouth, explains the flow shape inside the block. I'm also wondering if the Hele-Shaw model itself is the problem: near a point gate on the plate, the flow is really 3D, and the block sits only about 1.3 wall thicknesses away, so the bias may come from that geometry rather than the solver.
+
+I'm considering whether shear thinning could explain the pattern: flow toward the thick block would raise the shear rate and lower viscosity there, a self-reinforcing channel. The strength of that effect depends on the power-law index, and the same material is used in the 3D model, though I've already tested the temperature dependence near the walls. I'm also noting that the "no shear thinning" test improved the 789 case, which shows the same early-thick, late-thin signature as 392.
+
+I'm now checking the 432 map: the thick 9 mm block sits in the center, with the gate near its top edge in a thinner region. The solver runs early in the thin-to-medium zone left of the gate and also late on the far-left plate and the right side of center, so the same early-thick, late-thin pattern appears here too.
+
+I'm seeing the same pattern on the 432 map: thick regions near the gate fill too early in the solver, while the far thin plates fill late. That looks like the 392 case, so the thick-first bias may not be specific to one map.
+
+I'm asking whether Hele-Shaw's h² scaling really applies here: a 9 mm block only about 10–15 mm across is too compact for lubrication theory, so the block's speed advantage in the model may be overstated.
+
+I'm working out the block-versus-plate split: if the melt enters the thick block through a thin slit, the flow into the block depends on the upstream resistance from the gate, while the plate path's resistance grows as the front advances.
+
+I'm checking whether the solver's resistance between the gate and the block is too low, since the block's sink pressure should be near zero until it fills. I'm also considering whether the expansion from the thin slit into the cavity adds a resistance that the Hele-Shaw model leaves out, though it looks small compared with the plate path.
+
+I'm checking whether the smoothing kernel's h-dependent radius, weighted toward thick elements, bleeds the block's conductance into the 4 mm plate path between the gate and the block. If it does, that path would be nearly short-circuited, which would be a concrete solver defect.
+
+I'm checking whether the solver's effective conductance in the thin plate next to the block is inflated, since the nodal-thickness averaging and the smoothing weights both pull values from the thick side. The plan is to compare the geometric part of the solver's conductance against the true local thickness for plate elements near the junction.
+
+I'm now defining the reference: for each element, taking the thickness at the nearest wall node, without the two-largest rule, to get a reference conductance. Then I'd compare the solver's geometric conductance against that for plate elements near thick regions, to see whether the ratio blows up close to the junction.
+
+I'm planning to dump the solver's internals by adding an early return right before the fill simulation, so I can inspect the conductance terms without running the full fill. Then I'd test variants that target the bleed directly: swapping the two-largest averaging for a min or median over nodal thicknesses, and removing the thickness weighting from the smoothing.
+
+I'm planning to test a variant where the Poisson weights drop the thickness factor, since thickness-averaging by volume should already give a mean ratio of one without it.
+
+I'm checking the weighting in the Poisson step: with the thickness factor inside the averages, the ratio of the pressure-driven term to the thickness term seems to reflect the block's values whenever the smoothing region reaches into it. If that holds, the plate elements next to the block would pick up the block's ratio, which is the bleed I'm trying to isolate.
+
+I'm checking whether the thick block's high conductance could spill into the plate elements at the junction through the two-largest thickness rule. If only the first element layer next to the block is affected, that's just a small shift of the boundary rather than a real short circuit.
+
+I'm reasoning that the mesh edge is about 1.2 mm in-plane, so the gate sitting 4 mm from the block means a one-element shift is roughly 30% of that distance, which would only modestly change the split. Thinking alone won't pin this down, so I'll quantify it with a diagnostic. I'm also considering a probe variant that caps the thick-region conductance to see which direction the timing moves.
+
+I'm now weighing whether the block's conductance actually matters: if the block already acts as an infinite sink relative to the plate, cutting its conductance 4× would barely shift timing, but Versuch 2's 0.5–1.4 point effects suggest it does. For the block itself, I'm picturing a roughly 14 × 14 × 9 mm cube fed through a 3 mm plate edge, where the Stokes flow should fill it like an expanding blob with negligible internal pressure drop compared with the plate.
+
+I'm reasoning that the block should be a nearly perfect sink in the Stokes picture too, so the mismatch probably isn't the block's internal pressure drop. The solver fills the block's nodes a bit earlier than the reference, and the wall nodes are especially early, which suggests the flux into the block is higher in the solver than it should be.
+
+I'm looking at where the gate sits relative to the plate and the block, using the thickness map near row 12, column 14, where the plate is about 3 mm. I'm considering whether a point gate in a plate that thin would produce any jet effect, which I think it wouldn't. I'm also wondering whether the early-time fill near the gate differs between the solver and the reference.
+
+Now I'm comparing the fill-time pattern along the row through the gate: the reference reaches the thick block on the left about as quickly as the thin plate on the right, so I want to see whether the solver matches that spread toward the block.
+
+I'm working out the Darcy picture for the block: its larger thickness should not slow the front through it, since the block acts as an open sink fed by supply, so I can't tell the speeds apart from the maps alone. I want the solver's fill times along row 12 to compare directly, and I'll print them rather than keep guessing.
+
+I'm comparing the solver's and reference's fill times across the thick blocks, estimating what share of the volume each has filled at successive fractions of the total fill time. I'll compute the thick-region fill fraction over time for both, to see whether the solver pushes more flux into the blocks than the reference does.
+
+I'm setting up a per-class comparison across all 13 parts: for thick, thin and normal volume, the filled fraction at several time points, for both the reference and the solver. The aim is to see whether the solver's early filling of thick regions holds everywhere or only in some parts, since the signed errors so far differ in sign from part to part.
+
+I'm planning to check whether the Wandschicht candidate, which replaces the Stufen approach, improves the weak mean. I'll accept it only if the weak mean gains at least 0.01 and no good part gets worse by more than 0.2.
+
+I'm estimating the Wandschicht case for the 2.5 s part: with the 3 mm wall, the frozen-layer factor F drops to about 0.08, and I'm checking how the Lévêque time limit comes out at 4.4 mm thickness.
+
+I'm checking the Lévêque time limit against the age of the fill: at h = 3 mm the limit works out to roughly 3.5 times the age, so it isn't the constraint I need to worry about.
+
+I'm weighing the risk for part 806: at 2.5 s the frozen-layer factor through a thick wall drops very low, far below the roughly 1–4% frozen fraction I'd expect from MF, so the viscosity effect may be overstated there. Lévêque only becomes the binding limit very close to the gate, so the bigger question is whether that part's result gets worse, and I want to test it directly.
+
+I'm planning a batch of runs for the Wandschicht candidate on parts 912, 042, 806, 788 and 017, with a possible sixth, since each run takes roughly 65 seconds. I'm keeping the larger parts in mind because the earlier six-run batch took over seven minutes.
+
+I'm weighing whether to spend the remaining runs testing the Wandschicht candidate on the riskiest parts, like 806, 042, 912, 788 and 017, before committing to a full measurement. The full measurement already covers every part, but a rejection there would waste the whole iteration, so a targeted check first seems worth it.
+
+I'll use the next few calls to pin down why the thick blocks fill early, and I'll check the Wandschicht candidate on the riskiest parts first, comparing flux into thick versus thin regions over time for both the new and earlier runs.
+
+
+
+Checking the weather-layer results now: the F-factor change left 806 almost unchanged at 0.71, while 042 got worse at 3.49. The remaining tests are weaker overall, with 789 dropping by 0.27 and the others slightly up or flat.
+
+Now I'm weighing the combined W0-plus-stufen variant against the plain W0 setup: the thin-region timing is still too early in most cases, and the gain would be empirical again.
+
+Looking at the class-volume numbers for case 912, the manufactured-fluid run fills the thick regions first while the thin ones stall between 0.6 and 0.8 of the fill time, then catches up late. The solver keeps filling the thin regions steadily, which looks like the hesitation effect in the reference.
+
+I'm now checking how the solver's thin regions keep filling steadily, where the manufactured-fluid run stalls between 0.4 and 0.8 of the fill time. The thin-region conductance is already tiny next to the thick regions, so the difference must come from the pressure at the thin entrance rather than from conduction alone.
+
+Now I'm checking how the thick block's resistance would shape the pressure pushing into the thin regions, since a 3D block's Darcy conductance is low and that may be what holds the pressure back.
+
+Thinking about Darcy flow in the thick block now: a point source in a filled cavity of that size seems to need very little pressure, with wall friction as the only real resistance.
+
+I'm estimating the pressure needed to push melt from the gate out to a 10 mm radius in the thick block, treating it as Darcy flow with permeability from the 19 mm thickness. With an assumed fill volume of 50 cm³ and a viscosity near 100, that works out to roughly 2.7 bar.
+
+I'm estimating the pressure near the gate in the thick block as a point-source Darcy field, which comes out to about 2.7 bar. With that pressure reaching the 3 mm thin ribs, melt would be pushed into them quickly, so the thin regions near the gate would fill early.
+
+Comparing the two decay rates now: a Stokes point source through a no-slip wall falls off like 1/r³, while the Darcy estimate falls off like 1/r. At 10 mm the two come out roughly comparable, about 0.17 to 0.3 bar depending on the constant, but by 30 mm the Stokes pressure is nearly gone while Darcy still predicts a tail.
+
+I'm noting that the pressure estimate of about 1 bar is a rough figure. Darcy flow overstates the pressure drop in thick blocks where the melt spreads radially rather than shearing along walls, so thin regions attached to thick sections get pushed too early. That matches the observed 1 to 1.3 point early fills, and the q=+0.5 change helps exactly those cases. The 392 and 789 results run the opposite way, with thick regions filling early, so I still need to check how those blocks get fed.
+
+I'm comparing the 392 case now: the solver fills the thick blocks a couple of points ahead of the manufactured-fluid run from the very start, while the normal regions lag it by three or four points. That early gap suggests the difference comes from how the gate feeds the blocks, not from the later fill.
+
+Comparing the early offsets in the 392 case, the solver puts about 1% more of the total volume into the thick blocks by 0.2T while the normal regions fall behind by roughly 1.5% of the volume. That fixed early offset carries through the rest of the fill, so the plate regions end up a few points off.
+
+I'm checking whether the gate on the 3 mm plate feeds the block first, since the disc would reach the block edge almost immediately. I'm also wondering whether the junction inflation or the smoothing gives the solver an easier path into the block than the manufactured-fluid run has.
+
+I'm weighing a variant of the junction-height rule for case 392, such as a mean or min-based value near the junctions, though an earlier attempt at a median with edge repair made the edges too permeable. With only a few analysis steps left in this iteration, I'm considering whether to measure a general densification fix instead, since the current densification ratio sits near 1.023 against a true range of about 1.010 to 1.032.
+
+I'm trying to model the true densification factor S for each part, since a predictor based on the thirteen known values could close some of the bias, especially for case 789, where the gap is largest.
+
+Now I'm estimating the volume fraction in the thermal layer for each part, using the wall area, the thermal diffusivity, and the fill time. I'm testing whether a 2/3 contact-time factor and a per-node layer thickness give a usable predictor for the densification ratio.
+
+I'm estimating the frozen fraction with the heat-transfer limit in mind: the wall surface doesn't reach the freezing threshold until about 0.04 s of contact, so very early contact should contribute almost nothing. A better model would find the depth where the temperature drops below the freezing threshold from the convective solution, rather than using the simple square-root-of-time layer.
+
+I'm refining the densification model so the frozen depth comes from the heat-transfer solution rather than the simple square-root-of-time layer. The idea is to convert that frozen depth into the volume fraction and map it to the densification factor through the binned lookup, though short fill times fall outside those bins.
+
+I'm going to print the true densification factor S, the volume-fill time t_v, and a computed frozen-fraction estimate for all thirteen parts, to see how they relate. I'm also thinking about a physical model that could predict S from thermal contraction and pressure, since the current fixed-bin lookup misses the short-fill cases.
+
+Working out the integral for the heat lost to the wall: with a convective boundary, the normalized deficit ∫(1−θ)dz comes out to (1/H)·[erfcx(b) − 1 + 2b/√π], where b = H·√(αt). For a contact time of 0.02 s, b ≈ 0.80 and erfcx(0.8) ≈ 0.4, which is the term I still need to finish.
+
+Estimating the thermal share for case 789 gives about 0.2%, against a true densification of roughly 0.97%, so the remaining 0.8% would have to come from pressure or numerical effects. I'm now moving on to case 912, where a typical 9.6 mm wall and a fill time near 0.3 s put the convective parameter around 2.2.
+
+Now I'm estimating the unexplained densification for case 912, where thermal contraction accounts for only about 0.2% of the roughly 2.5% true value. The leftover seems more like a numerical wall-node effect, where the lumped wall cells cool on a time scale set by their thickness.
+
+Working out the heat-loss bound for the wall nodes: the lumped time constant comes out near 0.5 s, so the wall cells cool only partway over the 0.15 s average contact, giving roughly 0.25% densification for case 912. Checking the energy limit, the maximum heat the wall can absorb over that contact works out to about 0.054 m of equivalent melt, which is the same order as the conduction estimate.
+
+I'm checking whether the thermal contraction can account for the 2.47% densification in case 912, and it can't: even the heat-transfer upper bound only gives about 0.6%. The remaining gap could come from a phase-change volume jump when the melt freezes, since the specific volume of the solid is noticeably lower than the melt's, so I'm looking at that next.
+
+I'm checking the pressure explanation next: at roughly 0.010% per bar, the 912 gap would need about 220 bar, which doesn't fit. So I'm turning to the inlet density, since the solver seems to push the same density into every part regardless of its temperature-dependent specific volume. With the Tait relation at 270 °C and zero pressure, the density comes out near 0.931, which doesn't match the 0.9405 input.
+
+Checking whether the inlet density of 0.9405 might correspond to a melt state other than p=0 at 270 °C, since the part-average densities sit 1.75 to 4.2 percent higher. A pressure-driven compression would need around 150 bar to bridge the gap for one case, which seems too much, so I'm wondering whether a systematic offset of roughly 1.5 to 2 percent from how the inlet value is evaluated could explain the densification pattern.
+
+Now I'm considering whether the wall nodes might start out at mold temperature rather than cooling gradually, since a solid-density region there would inflate the average part density by roughly 2%, which could account for the baseline offset.
+
+Now I'm checking whether wall nodes held near mold temperature could explain the densification: if their volume share and density jump are about right, the fraction filled might scale with the densification factor. I plan to compute that wall-node fraction for each part and compare it with the true values, then test whether the cooling time of those nodes, which depends on their thickness and the heat-transfer coefficient, changes the fit for the short-fill case 789.
+
+I'm planning to print the true densification factor for each part alongside candidate predictors like the fill time, typical heat-transfer coefficient, area-to-volume ratio, and wall-node fraction. Since a first-principles derivation isn't coming quickly, I'll look for an empirical predictor across the thirteen parts and the aggregated material stats.
+
+I'm checking whether the fill time explains the densification: the short-fill cases 789, 432, 392 and 017 show true values of about 0.97, 1.47, 2.0 and 3.2 percent, and I want to see if those rise systematically with t_v.
+
+Now I'm checking whether the fill time tracks the densification: the short fills (789, 432, 392, 017) show true values near 0.97, 1.47, 2.0 and 3.2 percent, so I'm seeing whether those rise with the Fourier-like ratio sqrt(αt)/h across the parts.
+
+I'm testing whether the fill time and a Fourier-style ratio of thermal diffusion to wall thickness track the densification across the parts. The short-fill cases don't line up cleanly with the thick ones: the thick parts with low ratios sit around 2.2 to 2.5 percent, while the thin short fills come in at only 1 to 2 percent, so there's no simple monotonic relationship.
+
+Now I'm comparing the fill-time-to-wall-thickness ratio against the densification values across the parts, and the pattern looks roughly monotone but saturating, so I'm testing an exponential fit.
+
+Now I'm checking a simple empirical fit across the short and long fills, where the saturating curve tracks most of the cases but misses the thick 912 and the thin 017.
+
+Checking whether the wall-node cooling time, with its thickness and heat-transfer coefficient, gives a time constant that matches the fitted c ≈ 0.03 s/mm, which it appears to, at roughly 0.0315 s/mm.
+
+Now I'm checking whether the lumped wall-node cooling time matches the fitted c ≈ 0.03 s/mm, which it seems to, at roughly 0.0315 s/mm with ten layers. The wall-node volume fraction would need to be around 15 percent to produce the 2.8 percent densification, which is plausible.
+
+Now I'm working out whether the wall-node cooling model can reproduce the 912 case: with a thickness of about 0.48 mm and a time constant near 0.3 s, the averaged approach to saturation over the contact window comes out to roughly 0.37 of the full densification.
+
+Checking the fit against the measured values, the wall-node model gives about 0.6% for the 789 case, which is under the actual 0.97%. For the thick 361 case it gives roughly 1.25% against 2.17%, so the model underestimates the thick parts and might need a constant offset of around 1%.
+
+Now I'm working out what the wall-node thickness should be: the first layer may be closer to the element size in thick regions than to h/20, so I want to compute each wall node's thickness directly from its volume and wall area in the mesh.
+
+Next I'm checking the wall-node cooling model at the element level, using each node's own thickness and time constant instead of a uniform h/20 layer. That should show whether the thick parts like 912 can reach their measured densification. I'll leave the full densification model for a later pass with a dedicated regression across the thirteen parts.
+
+I'm weighing which measurement to run next: W0 didn't help, so I'm considering adding the Stufen variant, or instead raising conductivity in thick, non-gap-like regions, since the earlier test helped some thick parts but hurt others.
+
+I'm comparing where the solver and the mold-filling data diverge between 0.4T and 0.6T: the solver pushes more flow into the normal and thin regions, while the measured fill keeps advancing in the thick section.
+
+Looking at the thin region now: between 0.4T and 0.8T the measured fill advances only about 4 to 5 percent per 0.2T, while the solver gets roughly 11 to 14 percent. That's about a threefold difference in thin-region flow rate, and I suspect the hesitation feeds on itself as the melt cools.
+
+I'm checking why the W0 change left the thin-region flow almost untouched: a factor of 0.5 to 0.65 on thin conductance should have slowed it, but the 912 fill barely moved. Maybe the thin region is being filled sideways from the thick body along its length, so the penetration into the fin matters more than its own conductance.
+
+I'm now thinking that the thin-region hesitation in 912 may come from the corners and edges of the block rather than true thin walls, since the small max-ball thickness there makes them look thin. If so, the corners would fill late in the measurement because of lag from two no-slip walls, while the solver fills them too early, which would explain the wall lag I saw earlier.
+
+I'm reading the edge and corner nodes of the thick block as the real lag: in the measurement, the no-slip walls leave those regions nearly stagnant, so about half of the "thin" volume only fills in the last fifth of the time. The solver misses that, reaching 66% at 0.8T where the measurement is at 49%, while the normal and thick regions already match or lead.
+
+I'm suspecting that the edge and corner nodes in the thick block are the real lag: in the measured fill, their velocities are nearly zero because of two no-slip walls meeting there, so they only fill near the end, while the solver lets them fill too early.
+
+Now I'm checking why the edge and corner nodes fill so late in the measurement: their flux looks very slow, so they only catch up at the end. The solver's form factor has a floor of 0.15 near edges, and I want to see how that floor shapes the edge conductance.
+
+I'm now checking how the fill time of wall and edge nodes depends on the flow, since the nodal velocities drive the flux. Near the walls the interpolated velocity is tiny, so edge nodes that only receive flux through a diagonal interior neighbor would fill slowly.
+
+I'm noticing the solver consistently fills edges and corners too early, with errors of about -1.7 to -1.8 across earlier rounds, and the bias grows for thick parts where the edge lag is larger. I'm considering lowering the edge conductance floor and widening where the form factor applies to pull those regions back in line.
+
+I'm planning a test on the 912 part with the edge conductance floor lowered, and also trying smaller lag constants, then checking 432 and 873 to see whether the edge lag closes without breaking the other parts.
+
+I'm checking how the wall-adjacent elements carry flux: an element touching three wall nodes and one interior node gets a conductance near a quarter of the interior value, so the flow into wall nodes should be quite low.
+
+I'm checking how the edge nodes' lag compares between the measurement and the solver, since the earlier diagnostic put both at roughly the same value in the thin-class region of 912.
+
+I'm planning a test on part 912 with the edge conductance floor lowered, plus a few variants of the lag constants, then checking 432 and 873 to see whether the edge lag closes without breaking the others. Before running that, I want to reason through the physics of the edge-node filling rather than just tuning the floor.
+
+I'm working out why the edge-node fill is slow: with two no-slip walls meeting, the local velocity near corners drops toward zero, so they only receive flux late. The Darcy-style mobility in the solver should be ψ itself, since that matches the exact duct-flow velocity profile, including the quadratic drop at corners. The limiting factor right now is the lower floor on the form factor.
+
+I'm checking whether pure ψ as the mobility would leave wall nodes unfillable: a wall node still gets flux through any element that has an interior node, just slowly. Elements with all four nodes on walls would carry zero conductivity, though, so nodes reachable only through those would never fill directly and would have to wait for the fallback.
+
+Next I'm planning a sweep on the 912 part, lowering the form-factor floor from 0.15 to 0.03, and I'm thinking the Darcy mobility should stay at ψ since that matches the duct-flow velocity profile. Then I'll check 432 and 873 as well.
+
+I'm lining up the remaining runs: a few form-factor floor values on part 912, then parts 432, 873, and 392 as checks, roughly five minutes in total.
+
+
+
+The form factor floor never engages, so it doesn't seem to be a real lever and the results should be insensitive to it. Next I want to check what the "thin" regions in the 912 case actually are, since I had assumed they were edges and corners.
+
+I'm going to look at the 912 geometry with maps before settling on anything, since my assumption that the thin regions were edges and corners is unverified. Then I'll decide which single candidate to measure this iteration, since the candidates so far don't clear the improvement threshold.
+
+I'm considering pairing a physically motivated S correction with the current setup for a real gain, since it would apply across all parts. The estimates for 789, 432, and 873 suggest it's worth trying, though with only 13 parts I'd need to guard against overfitting to the sample.
+
+Checking the frozen-fraction estimate now: the current model applies its bins to a fraction that ignores the heat-transfer limit, so it overstates the frozen share for short fill times, and I'm working through whether that bias matters at the gate thickness I'm looking at.
+
+I'm working out the frozen-depth estimate now: at 0.15 s the surface is already frozen, so I'm solving for the depth where the dimensionless temperature reaches the threshold, checking a few trial values of ζ against the heat-transfer-limited solution.
+
+I'm working out a frozen-depth estimate that depends on the heat-transfer limit: the depth where the dimensionless temperature hits the threshold, with a boundary parameter that sets the onset time. Solving for that onset gives a frozen depth of roughly 0.035 mm at 0.15 s, which yields about 0.67% frozen share for the 765 part. That's close to the 0.82% reference, so the heat-transfer-based version seems to capture the right magnitude without the empirical 0.6 factor, which appears to be compensating for this effect only at longer times.
+
+I'm estimating the frozen depth with the heat-transfer limit included, which gives a near-zero frozen fraction for 789 and a low shrinkage factor that matches the measured value. For 432 the contact time is short enough that only a thin skin freezes, so the shrinkage factor should land in the low range.
+
+Checking the 017 case next: its switch-over happens very late (u ≈ 0.99), so the pressure phase stretches longer than the solver's time-stretch term accounts for, which would push its measured shrinkage up toward 3%. That leaves a pressure-phase delay of roughly 1% unexplained by the current model. I'll keep the 912 thin regions in view as the next thing to look at.
+
+I'm checking whether an HTC-consistent frozen fraction would improve the estimates across parts: it looks like it would fix 789 and 432, and I'm estimating that 392 gets slightly worse, since its current value sits close to the measured figure.
+
+I'm weighing whether a pressure term might separate the parts that the frozen-fraction change alone can't: 017 has thin walls and a high cavity pressure at 0.1 s, so compressibility could account for the gap that the heat-transfer correction leaves open.
+
+I'm weighing which measurement to run this iteration, since nothing I've tried so far beats the current setup. The pressure dependence of shrinkage is the missing piece, but I can't get it from the existing data, so I'll leave it for a later iteration with instrumented runs.
+
+I'm weighing whether to pair the Wandschicht change with an HTC-consistent frozen-fraction correction, since that might fix the short-fill parts like 789 and 432. But it would likely hurt 392 and 017, which are already close to their measured values, so the pressure dependence may be the real missing piece.
+
+I'm going to run the offline comparison across all 13 parts: rescaling the existing results by the ratio of the new S estimate to the old one, and checking the true S values, the HTC-based frozen-fraction version with and without the 0.6 factor, and some blends. I'll also pull out the geometry features (wall thickness, node heights, area-to-volume ratio, switch-over point) to see whether anything separates the parts that the frozen-fraction change gets wrong.
+
+I'm going to try a rough pressure proxy from part geometry: the flow length from the gate, the typical wall thickness, and the fill time, to see whether it tracks the leftover shrinkage residuals. It's crude, but it could show whether pressure is the missing piece before I commit to changing the shrinkage model.
+
+Next I'm checking whether an S correction built on the heat-transfer frozen depth would actually help. If S were known exactly, the 789 bias alone would drop noticeably, with smaller gains on 432, 873, 806 and the thin-wall parts, though 392 would stay where it is. The catch is that any such model could push 017 and 392 further off, so the gain is modest and the risk is real.
+
+I'm planning an analysis pass over all 13 parts: computing a heat-transfer-based frozen share for each, comparing the implied shrinkage against the measured values, and testing a few blends. I also want to look at a crude pressure proxy from flow length, wall thickness and fill time, to see whether it explains the leftover residuals on the thin-walled parts.
+
+
+
+I'm checking the fit parameter S against the measured values: the true S ranges from 0.87 to 3.21, while the current estimate sits around 2.3 to 2.6 with a larger error. A new model that uses the log of the fill height and the porosity term comes out with a much lower RMS error, and I'm now looking at how well it holds up under leave-one-out testing.
+
+I'm now checking whether the frozen-fraction form can account for the Materialblatt bins: their slope of about 0.42 on the log scale matches the 0.415 from my regression, which suggests the HTC-based fraction tracks theirs closely, and I'm working through how that would set S at very small fractions.
+
+I'm checking that the HTC-based frozen depth can stand in for the fraction in the S calculation, since at very small fractions it gives about 1.15, close to the 1.1 the existing table implies. I'm also weighing how the pressure-phase term adds extra time on top of the current estimate.
+
+I'm checking whether the pressure-phase term should be about 1.46 per unit of the remaining volume, since that coefficient seems driven mostly by part 017, where the remaining volume is about 0.97% and S comes out near 3.21. The Materialblatt figures give a mean remaining volume of 0.23% taking about 0.27% of the fill time, which points to a ratio nearer 1.17, so the regression may be overstating the extra time.
+
+I'm checking whether the pressure-phase time really scales with the remaining volume. The Materialblatt note suggests the hold lasts up to about 1.2% of the fill time, which would give a ratio near 1.07 rather than the regression's 1.46. That would mean the high S for part 017 isn't explained by a slow pressure phase, and the early switch-over, likely tied to its high pressure, is what's driving it.
+
+I'm testing a simpler version of the model that uses the frozen-fraction depth from the heat transfer coefficient, without the pressure-phase term, since that term hinges on a single part. Checked against the existing table, the estimate for the 912 part comes out near 2.13, close to its measured value, though I still need to confirm the leave-one-out error for the weak and good fills.
+
+I'm checking the remaining cases against the existing table: part 392 comes out about 0.36 low, 042 slightly worse, and 483, 788 and 464 improve a lot, with 788 dropping from 2.52 to 1.1 against a true 0.87. I'm now running the high-S part 806 through the upper table bins to see where its estimate lands.
+
+I'm now checking the 017 case against the existing table: its frozen-fraction estimate comes out around 1.98, well below its measured 3.21, so the table-based fit gets worse there while a few other parts improve.
+
+I'm weighing the risk that the 017 estimate shifts further, since lowering its S by another 0.6 could push the overall error past the limit. The pressure-phase term might be what explains its high value, so I'm turning to a (1−u) or pressure-based correction to handle that case.
+
+I'm considering a pressure-based term instead: the solver's pressure field at the end of fill, scaled by the roughly 0.010% shrinkage per bar from the Materialblatt, so that the high value for part 017 comes from its actual pressure rather than a fitted coefficient. I still need to check whether the simulated pressures are realistic in absolute terms.
+
+I'm weighing whether to apply the Materialblatt-derived frozen-depth estimate directly, noting that the pressure contribution is already partly absorbed into the bin averages. Without a calibrated pressure offset from the solver, I'd rather hold the pressure-based correction for the next pass and decide on the safeguard for part 017 after estimating the total effect.
+
+I'm planning to compare the candidate S formulas over all 13 parts, checking whether swapping in the HTC-based table worsens part 017 enough to matter, and if so whether a pressure-phase correction term would keep its error in check.
+
+I'm checking that the kap-based form gives the same total time as the plain S, so the only real question is whether the pressure-phase term adds time on top. If the regression holds, the last part of the volume takes roughly 2.46 times as long per unit volume, which is physically plausible as flow slows under constant pressure.
+
+I'm noting that the Materialblatt's average time ratio of about 1.17 would be consistent with a pressure-phase factor near 1.1 to 1.2 across all parts, which would make the regression's 1.46 look spurious as a duration effect. Its large value for part 017 would then have to come from compression rather than slow flow. I'll leave the remaining-volume term out for now, though I still need to measure how much dropping it worsens part 017.
+
+I'm weighing whether to keep the Wandschicht change in this measurement, since it added error to part 017 and the S change could push that further past the acceptance limit. I'm leaning toward testing the S change alone to lock in its gain first.
+
+I'm weighing whether to drop the Wandschicht change and measure the S change alone, since the Wandschicht version added error to part 017. Before settling on that, I want to check offline how the candidate S formulas affect 017 across all 13 parts.
+
+I'm setting up a comparison of several candidate S formulas across all 13 parts, including the existing table, a log-based fit, and an averaged hedge, to see how each changes the error on part 017. I'll then decide which variant to carry forward based on the per-part deviations.
+
+
+
+I'm keeping variant A, the existing table with the HTC-based frozen fraction and no 0.6 factor: the weak case comes down to 3.540 from 3.620 and the good case to 1.186 from 1.227, with the worst good-case shift at +0.07 on run 017, so it looks safe. Next I'm working out whether to add the wall layer W0, and I'm going through its run-by-run differences against R9, which so far are mostly small positive shifts with one clear drop on run 789.
+
+I'm weighing whether to keep the Wandschicht code in place. Combined with the S-change, run 017 would land right at the 0.2 limit, which is too risky, and the weak-sum effect is zero anyway. So I'll measure the S-only variant with the wall layer switched off, keeping the code but disabled and noting that in the protocol. I still need to confirm that with the switch off the path matches R9 exactly.
+
+I'm settling on the S-only variant with the wall layer switched off, since combining it with the S-change would push run 017 to the 0.2 limit. I'll keep the Wandschicht code disabled rather than strip it out, which is less error-prone, and note that in the protocol. Next is replacing the frozen-depth calculation with an HTC-based function, with a fallback to the old formula.
+
+I'm writing a helper that computes the depth of the solidified layer from the contact time, using heat conduction in the melt with heat transfer to the wall, and I'm keeping the old formula as a fallback.
+
+Continuing the same solver code, I'm writing the bisection for the solidified-layer depth: the upper bound is set to 0.75 times the diffusion length, which should bracket the answer since the wall heat-transfer term only adds to the temperature there. After 60 bisection steps I'll interpolate the depth over the contact times.
+
+Still writing the frozen-depth helper...
+
+Still writing the frozen-depth helper...
+
+
+
+I'm going to check the changed code by viewing the modified regions, since that's quick and free. I want to confirm the Verdichtung block looks right and that the `_WANDSCHICHT` replacement landed in the constant line. It should be unique, so it likely applied cleanly.
+
+
+
+The offline estimate lines up with this approach, variant A, so that looks right. I'm also noting that for row 806 in the measured table, the SCHICHT values and the others stay the same. Next I'll run the measurement.
+

@@ -1,0 +1,598 @@
+I'm starting with a plan, keeping in mind that I only have a limited number of solver calls, about 12, each with a 600-second limit. A solver run takes roughly 100 to 160 seconds per part, so I need to be careful with how I use them. From iteration 3, the list covers adding an entry loss for constrictions, checking the node map for strand 00010789 without a blocking, and then a few more entries I'm still working through.
+
+I'm going to look at the daten module's API first, since I don't remember how it's structured, so I'll inspect it with one analysis call that lists the parts and their timing.
+
+
+
+I've already used three calls, and I'm not sure whether the errors count toward that total. Either way, I should be more deliberate from here on and just make the calls I actually need.
+
+
+
+I'm checking that the helper functions behave as expected: the result accessor gives back the best solver state from the last measurement, the code accessor returns the source, and the run call executes the solver variant. With 11 analysis calls of 600 seconds each, I'm estimating how many solver runs fit into one call, since each run takes roughly 40 to 160 seconds and the smallest parts are the quickest to test.
+
+I'm weighing which of the remaining weak parts to tackle next, since several still show early fronts that are off. The contraction loss at the entrance from a wide region into a thin slit looks like a physically grounded replacement for the empirical stufen factors, so I'm considering that as the next step.
+
+I'm weighing a physically grounded contraction loss at the entrance from a thick region into a thin one as a possible replacement for the empirical stufen factors. A rib of length L and thickness b picks up roughly L/(L+0.42b) from the Sampson-type entry loss, which gives about 0.88 for L ≈ 3b, not the 0.6 I need. For power-law fluids the entrance correction may be larger, but I'm not sure how it scales with n, so I'm leaving that open for now.
+
+I'm thinking about how a sudden contraction from a wide region into a thin one would add an entry loss to the thin side, roughly 0.42 times the thin thickness, which could reduce conductivity within about one thickness of the jump by a factor near 0.70. Flow direction matters here, since the expansion side is already handled, and by Stokes reversibility a slit loses the same amount on each side. I'm not yet sure how that half-loss carries over from a channel-to-reservoir geometry.
+
+I'm working out how the entry loss from a wide reservoir into a thin channel should be placed in the model. Since the loss is reversible, it's the same 0.42 b as on exit, but it sits in the converging flow in the thick region near the mouth, not inside the thin channel. Within a distance of about one thin width from the mouth, the effective stream width in the thick elements would need to shrink.
+
+I'm considering a simpler way to place the entry loss: put the extra resistance into the first thin elements near the jump, scaled so the added length is about 0.42 times the thin thickness. That gives a factor near 0.70 over one thin width, though it would also slow lateral flow along the junction, which is probably minor. Whether that actually matches the data is the open question, and the notes point to thin regions running about a point early, with strong thickness jumps sitting around 0.7 to
+
+Now I'm weighing whether the stufen factors are still needed at all, so I'm considering a run with them switched off on a few parts. I'm also thinking about a contraction-loss variant, though the thick-region placement of that loss is still unclear, and the per-call run budget is tight enough that I need to pick carefully.
+
+I'm looking at part 00010432, where the early front is off by a wide margin (75.8 against a reference around 82 to 94), and the notes say thick masses near the gate fill too early in this geometry. I don't yet have a clear picture of where the solver runs early or late before the 25% fill point, so I'm thinking about using the first analysis call on cheap diagnostics from the stored results before spending any solver runs.
+
+I'm planning to check error by thickness class and by distance from the gate on the five weak parts, using the thickness field, since that costs little compute. Then I'll decide. I'm also weighing a contraction loss on the thick-to-thin side as the counterpart to the expansion loss, which might replace the empirical stufen factors.
+
+I'm now thinking of the contraction loss as a local factor on thin elements near a thick neighbour: if the thickness jumps by a large ratio, the first thin element's conductance drops to about 0.70 of its value.
+
+I'm reasoning about whether a contraction loss on the thin side would double count the expansion loss already in the thick region, since by symmetry a slit loses about 0.424 b on each side. For a channel emptying into a reservoir, only one such loss should apply, so a static factor on the thin elements near the mouth might overlap with what is already modelled.
+
+I'm weighing whether to put a contraction marker on the thin nodes that fill after a thick neighbour, so the entry loss isn't counted twice alongside the expansion loss on the thick side.
+
+I'm now thinking about a memory of upstream thickness that decays toward the local thickness as the flow advances, so the entry loss fades over about one thin width. A direct decay on the raw thickness ratio would take too long when the jump is large, so I'm looking at a normalized intensity scalar per node instead, set from the mean upstream thickness at the moment each node fills.
+
+I'm working out a memory of upstream thickness for each filled node, relaxing toward the local thin thickness over roughly one thin width, so the contraction loss fades with distance. The extra resistance factor would then scale with how much the upstream thickness exceeds the local one, which should total about 0.424 times the thin thickness.
+
+I'm settling on a decay weight for the contraction loss: instead of a logarithmic integral that depends awkwardly on the size of the jump, I'm considering storing a separate intensity per node that fades exponentially with distance over about one thin width, so the total extra length comes out near 0.424 times the thin thickness.
+
+I'm now carrying the upstream thickness memory forward, letting it relax toward the local thin thickness over about one thin width. The weight for the contraction loss would then be one minus the squared ratio of local to remembered thickness, and I'm checking whether its integral along the channel gives the intended extra length of about 0.424 times the thin thickness.
+
+I'm checking the integral for a few values of the jump ratio R, comparing the closed-form result against the target extra length of about 0.424 times the thin thickness.
+
+I'm settling on the relaxation length for the memory of upstream thickness at about a quarter of the local thin thickness, which roughly matches the target extra length across the jump ratios I checked. Since the thin walls only span a few mesh elements, that relaxation is close to the mesh scale, so I'm writing the discrete update for the memory that way and treating it as an approximation.
+
+I'm checking whether the thin-side entry loss overlaps with the stufen factor, since the 0.5 to 0.6 reduction at the rib entry is close to the stufen value over the whole thin region.
+
+Now I'm checking whether a contraction loss would fire at every T-junction or corner, where the largest inscribed ball is already a bit wider than the wall, so the brake factor might come out at 0.3 to 0.5 there and distort the fill pattern.
+
+I'm weighing whether the contraction weight needs a threshold, since a ratio near 1.2 would brake too strongly at T-junctions and corners. I'm also planning to check the 0.31 value empirically before committing to the formula.
+
+I'm checking whether the stufen factors are still needed, and first I'll look at the error pattern for thin regions just downstream of thick ones using the stored results, since that's cheap. Then I'll run the five weak parts and a few good ones with the stufen switched off, which should take about three analysis calls.
+
+Next I'll write a diagnostic that profiles the signed error against fill-time decile for all the weak parts, and for 00010432 I'll check where the solver runs early or late relative to the gate direction. To get the thickness field, I'm going to call the functions helper and see what form it returns.
+
+I'm writing a diagnostic for each weak part that bins the signed and absolute error by local thickness class and by fill-time decile, using the helper's thickness field. I'm also starting a neighbour-based check that looks at whether each node sits downstream of a thicker region.
+
+I'm setting up a diagnostic for all 13 parts: I'll bin the error by local thickness class and by whether each node sits just after a thicker or thinner upstream neighbour, using a nearest-neighbour search.
+
+
+
+I'm ruling out underscore attribute access and going with dict-style lookup, fn['_dicke_roh'], on its own. If fn isn't a dict, I'll try that same lookup and fall back only if it fails, and I'm dropping the except branch.
+
+
+
+Nearly every part shows the same pattern: nodes just past a contraction come out too early, by roughly one to nearly three points, while the "gleich" group sits near zero. The thin class is also early in most parts, though I need to separate edge and corner nodes, since their thickness is small for a different reason and they may be driving the result. These wall nodes look early because the fountain flow lags there.
+
+I'm checking whether the edge nodes are what's actually driving the "kontr" result, since they have small thickness for a different reason than true thin walls. A cheap test would be an edge-lag correction in post-processing on its own, which hasn't been tried yet, since the earlier attempt was bundled with other changes.
+
+I'm considering a post-hoc correction applied directly to the solver's output, which I can test on the existing arrays without rerunning anything. The plan is to check whether wall-edge and corner nodes need a lag, and to tie that lag to geometric features like edge-ness and depth, starting from the fountain-flow correction's current wall term.
+
+I'm going to check whether the edge and corner nodes are behind the "kontr" bias, since a convex edge should lag more than a flat wall. The diagnostic will split boundary from interior nodes and measure edge-ness against the regional thickness, using the existing thickness helper to get those values.
+
+I'm separating the edge and corner nodes from true thin walls, using the boundary flag and the convex-edge weight to split the error into flat walls, edges, and interior nodes. Then I'll test a post-hoc edge-lag correction directly on the existing solver output, since that hasn't been tried alone.
+
+I'm checking whether the edge-lag idea holds up: if edge and corner nodes account for most of the early "kontr" nodes, a post-hoc lag term scaled by edge weight and local thickness should recover roughly 0.2–0.3 points on every part, without rerunning the solver.
+
+I'm seeing that the edge nodes look like the real culprit: in the uniform walls, the ones that only seem thin because they sit at an edge are about 1.5 to 2.7 points early, and they have been since round 5. The edge lag I tried back then got dropped together with a thickness change, so it never got a fair test.
+
+I'm now working out the physics of the edge lag: the front at a 90° corner should trail the wall-side lag I already have, so I'm sketching how the contact line bends there before turning it into a correction.
+
+I'm working out how the lag behaves at a corner: if the front were just a function of distance to the nearest wall, an edge node would get the same lag as a flat wall, so the only difference would come from the local thickness and smoothed slowness.
+
+I'm thinking the edge nodes probably get a smaller lag than flat walls, because their local thickness is small, when physically they should lag at least as much. So the fix would be to base the lag on regional thickness at edge nodes, perhaps with an extra term at corners. I want to check this against the reference solution by measuring how far boundary nodes lag the nearby core.
+
+I'm planning to measure the solver's residual error at edge nodes against the regional thickness and slowness, to see whether a post-hoc edge-lag term would close the gap. I'll set up the per-part quantities I need for that test, though reproducing the Poisson-based fields will take some care.
+
+I'm planning to return the intermediate fields from the solver before the fill simulation runs, so I can test an edge-lag correction on them directly. That means a variant of the source that exits after preprocessing, which should take only seconds per part.
+
+I'm working out the post-hoc test: take the solver's final times, compute the node slowness the same way the solver does, and compare a new lag term against the current one. The comparison is the current time-step term versus the proposed one, with the difference added to the solver output and clipped, then scored against the reference by mean absolute deviation.
+
+I'm planning to test an edge-lag term on the wall and corner nodes, scaled by regional thickness rather than the local value, and I want a diagnostic first: the residual between the reference times and the solver's output, measured in units of regional thickness times slowness, split by edge weight and by the edge-versus-wall classification.
+
+I'm checking whether the edge and corner nodes are what's driving the early "kontr" results, and I'm planning to compare their lag against a regional-thickness measure using the solver's existing fields.
+
+I'm now going to write a variant of the solver that returns its intermediate fields right before the fill simulation, so I can test an edge-lag correction on them directly, starting with the rand mask and the thickness and Poisson-derived quantities.
+
+I'm setting up a variant of the solver that returns its intermediate fields before the fill simulation, then replicating the smoothing step on the final times to measure the residual at edge nodes. The pressure-solve helper should let me do that without rerunning the whole simulation, and the per-part preprocessing should only take seconds.
+
+I'm going to run all 13 parts rather than a subset, since each call recomputes the preprocessing from scratch and that should fit the time budget. I'll check the edge-lag correction against the diagnostic, scanning the scale factor and comparing the regional thickness against the node thickness as the basis for the lag.
+
+I'm sizing up the remaining post-hoc trial: the residual at boundary nodes, binned by edge weight, measured in units of regional thickness times slowness, and whether the proposed lag term improves the mean deviation against the reference.
+
+I'm now checking whether clipping the shifted times to the solver's maximum fill time is enough, then scanning the lag scale against two candidate thickness measures on each part. I also want to try a second variant that swaps the wall thickness term for the larger of the node and regional values.
+
+I'm now going to check the lag formula against the fill metrics: the candidate lag using the larger of the wall thickness and the regional-thickness term, applied to all nodes, and then compare the mean deviation and front IoU against the reference.
+
+Next I'm adding a return statement to the solver, placed just before the fill simulation, so the intermediate fields come back to me. The return dictionary will hold the node thickness, edge and regional measures, the ratio fields, and the matrices. I also want the boundary-node residuals binned by edge weight to see whether the edge lag is the missing piece.
+
+Next I'm setting up the edge-node replication: computing the volume-weighted squared edge heights per node and starting the Fb term that combines the contraction and thickness fields.
+
+Writing the dts comparison and the new lag term now...
+
+
+
+I've found that the edge-lag post-hoc adjustment barely helps: edge nodes are only about 2–8% of the total, so the gain is under 0.02 points. I'll record that as a dead end. But the earlier diagnostic showed the "kontr" classes with 15–25% of nodes at e −1 to −2, so those aren't only edge nodes, and I need to check what's driving them.
+
+Those "kontr" nodes aren't only edge nodes; they're interior nodes in thinner regions fed from thicker upstream ones, which looks like real contraction. The consistent 1–2 point early fill across 12 of 13 parts suggests the solver fills thin-after-thick regions too early, so I'll go back to the contraction loss idea and work out how much resistance is physically missing.
+
+I'm checking whether the solver's junction treatment is the cause: on the thin side near a junction, the element conductivity uses the two largest node values, so the thin region's mouth looks thicker and more conductive than it really is. That works against the early fill I'm seeing, which means the missing resistance has to come from somewhere else. Each solver run costs about 100 seconds, so I'll need to pick the contraction-loss test subset carefully before running anything.
+
+Now I'm weighing whether to loosen the solver's flow-memory gate so the contraction term runs even on parts without resolved thick regions, since right now it's skipped entirely there.
+
+I'm sketching a separate contraction block rather than folding it into the existing `strom_ok` branch, so it doesn't change behavior on parts with no resolved elements. The plan is to track an upstream thickness memory for each newly filled node, averaged over its already-filled neighbors and decaying toward the node's own thickness.
+
+I'm weighing whether the memory should come from the mean of already-filled neighbors, since that would let lateral front neighbors influence it too, which seems acceptable here.
+
+I'm sketching the weighting for the contraction factor on each element: node weights come from how far the current thickness falls below its upstream memory, with a ramp so only clear thin-after-thick cases count, and each element takes the mean over its filled nodes so the front elements still get a value. That gives a conductivity divisor per element, and I'll calibrate the memory decay length against the earlier diagnostic before any solver run.
+
+I'm working out how the junction affects the thin-side memory: the smoothed thickness near a rib root may sit above the true bore diameter, so the memory would start too high there. Any contraction term has to be judged against that junction smearing, not just the nominal 0.42 b entry loss.
+
+I'm checking whether the entry loss alone could account for the early fill: a 0.42b term on a thin rib would add only a few percent to its resistance, which seems too small to explain 1–2 points of error. I suspect it's a real but partial piece of the picture, and I'm wondering whether shear-thinning in creeping flow would make the entrance loss larger.
+
+I'm checking the entrance correction for power-law fluids: I recall Boger's data giving a larger entry length as the shear-thinning index n drops, roughly 0.59 for Newtonian flow rising to about 1.0 at n=0.4, though I'm not certain of those intermediate values.
+
+I'm weighing the entrance loss for shear-thinning fluids: the Couette correction seems to grow as the power-law index drops, so at n≈0.33 the planar entry term could be something like 0.7b rather than 0.42b, though I'm not certain of those values. I'd also want to confirm that Moldflow's generalized Newtonian model doesn't capture any viscoelastic entry effects, which would leave only the inelastic part to account for.
+
+I'm now considering whether the entrance loss for shear-thinning flow could be larger than the Newtonian value, and whether Moldflow's power-law model would capture it. I'm also thinking about whether the thin-after-thick early fill might instead come from how the front arrival is defined at nodes near the walls.
+
+I'm checking whether the wall nodes in thin regions are the issue, since most nodes there sit on the walls with only a few elements across. The fountain correction is positive at wall nodes, so they should already be delayed, and the diagnostic errors look near zero for most parts with one outlier at about −1.8, so I'll check that case separately.
+
+I'm asking whether the early fill is constant across the thin region or grows with distance from the junction. A constant offset would point to a junction entry loss, while growth would suggest the thin region's conductance is overall too high. I'll check that pattern before deciding which fix to test in the solver.
+
+I'm going to implement the dynamic contraction factor in the solver, with a strength parameter and a decay length, and test it on a short part first. Each solver run takes a while, so I'll keep the test set small.
+
+Writing the solver setup for the contraction term, including a sparse adjacency and edge-length matrix and a copy of the node thickness as the upstream memory...
+
+Now I'm writing the contraction factor into the solver's element conductivity: for each element I'll average a thin-after-thick weight over its filled nodes, turn that into a divisor on the conductance, and apply it before assembly.
+
+Writing the fill-update loop for the upstream memory now...
+
+I'm considering whether to use the distance between each node and the centroid of its filled neighbors as the advance measure, since mean edge length overstates how far the front has moved and would make the memory decay too fast.
+
+The memory decay length looks too short for a coarse thin-region mesh: if the decay scale is a quarter of the wall thickness, the memory vanishes after about one row of nodes. That would leave only the junction elements with a reduced conductance, so I'll check whether a decay length tied to the mesh spacing behaves better.
+
+I'm weighing whether the junction memory decay should be tied to mesh spacing rather than a fixed fraction of the wall thickness, since a coarse thin-region mesh could cut the memory off after one node row. I'd also test a stronger decay setting to see whether the data prefers a longer contraction length, and I'm noting that the smeared thickness near the junction may make the first row's reduction smaller than intended.
+
+I'm weighing a few parameter settings for the contraction term, a derived strength with decay length 0.25 b, a longer decay, and a stronger setting, then testing them on a small set of parts to see which the data prefers.
+
+I'm settling on a test plan: three variants of the contraction term on 00010017, and two each on 00010788 and 00010873, since the runs are expensive and I can't measure time directly. The thresholds will use the ramp, with the step option kept on for this first pass and only switched off later.
+
+I'm marking the insertion points for the contraction code now: a constant after the exponent-floor line, the setup block before the units budget, the conductance factor before assembly, and then the fill update after the fill step.
+
+I'm checking where to insert the fill update, and I'm confirming that the `t_cur += dt` line appears only once. Since `f_prev_s` is set unconditionally, the update can rely on it. I'd like to compare the variants using the metric and the class errors for the contraction classes, summarized compactly for each run.
+
+
+
+Sandbox runs are quicker now, about 33 seconds each on average. The derived version barely changes anything, while the strong version helps one part (00010788 drops from 1.28 to 1.16) and hurts another (00010873 goes from 1.03 to 1.29). The flat 3 mm part, 00010017, shows no change at all, even with 30% of its nodes marked k>2, and I'm trying to understand why that is.
+
+I'm reading the thin-node numbers for 00010017: the part is a 3 mm plate, yet 42% of its nodes come out at 1.1 to 1.4 mm, which could mean pockets or narrow bars. Contraction doesn't move it, perhaps because the smoothed two-largest-sphere estimate never reaches the 1.2 threshold there. Across all the tests the contraction change is mixed, so I'm recording it as not viable, and now I'm asking what makes thin-after-thick nodes show up early everywhere.
+
+I'm wondering whether the thin-node class is driven by nodes sitting near the rim or edges of the plate, since their distance to a boundary node is small and that could push them into the early-thin group. Corners and rims could also fill late or early depending on how the front reaches the wall, so that's worth checking against the fill pattern.
+
+I'm asking why the nodes near the rim or end walls would fill late, since the corners there seem to lag behind the mean front. But the earlier contraction test only covered boundary nodes with thin hn, which is just a few percent of the nodes, so it can't account for the 16–39% of nodes in the high-k classes. I need to find out what those other nodes actually are, and I'm starting with the 00010788 thickness percentiles.
+
+I'm working out why thin nodes cluster near the rim: for a 1.77 mm wall, a boundary node closer than about 0.9 mm to the edge gets a smaller fitting ball, so hn drops toward the corners. Roughly 30% of this small 12×12 mm part falls in that band, which could explain the 25% of nodes below 1.17 mm.
+
+I'm now thinking the edge effect may be a zone rather than a line: nodes within about half the wall thickness of an edge, where the fountain-flow front lags, so my earlier test that only shifted nodes exactly on the edges missed most of the affected ones.
+
+I'm working out how the fountain-flow lag behaves near an edge: far from side walls the front is a semicircle, but close to a side wall the lag should grow as well, with a length scale of about half the thickness rather than half the width. That would mean the psi-based ratio goes toward zero at both walls, so the edge lag is larger than my earlier test, which only moved nodes exactly on the edges, could capture.
+
+I'm now checking whether the lag adds up from both walls at once: if each wall contributes its own half-thickness lag, a corner would lag roughly the full thickness, which is much more than the edge-line cases my earlier test covered.
+
+I'm planning a post-hoc test of an improved fountain-flow correction for the edge zone, where the lag would come from both walls at once instead of only from the edge line. To do that I need per-node geometry: the distance to the nearest wall and the distance to the second wall.
+
+I'm defining the edge-lag term for the second wall: for each node I find the nearest boundary sample and then the nearest one whose normal is well off that direction, and scale the extra lag by the half-thickness.
+
+I'm checking whether the concave case behaves differently, since a node near a reentrant edge, like a rib root, sits in open flow rather than in a lagging corner. To tell the two apart I'm comparing the perpendicular distances to each wall plane: a convex corner puts the node inside the wedge with both distances small and positive, while a concave edge leaves the nearest point on the second wall around the edge itself.
+
+I'm now looking at the convex-edge test for the second wall: a sample counts only if its perpendicular offset is close to the full distance, and I'm considering a k-nearest search capped at about half the thickness to find the closest such wall point.
+
+I'm thinking about how to find, for each node, the distance to a second wall at a different orientation, since a k-nearest search would be swamped by the many faces on the first wall in a fine mesh. A cleaner route is the psi field itself: in a slit ψ equals d(h−d)/2, so a node near an edge shows ψ below that slit value at the same wall distance, and that gap could serve as an edge-proximity measure.
+
+I'm thinking about a different way to estimate the edge effect: instead of searching for a second wall geometrically, I could use the ψ field itself. In a slit, ψ follows d(h−d)/2, so a ratio of actual ψ to that slit value should drop near an edge. Boundary nodes are a problem there, since both ψ and the distance are zero, so I'd have to average the ratio over interior neighbors.
+
+I'm considering whether the simulation already produces a lagging front near side walls through its reduced conductivity there, since the front could then advance into the edge zone from the faster region alongside it and not lag much at the wall.
+
+I'm checking whether a lag from the fountain flow at each edge, roughly half the wall thickness, could explain the roughly 1.6% drop in fill time for the edge nodes of the 12×12 mm plate. On that estimate, the lag works out to about 6% of the fill time for the edge nodes themselves, which averages to roughly the observed figure across the edge zone.
+
+I'm now setting up a post-hoc test of an edge-zone lag correction, where the lag comes from both walls at once. The check would rest on the psi-to-slit ratio, since the current formula already normalizes psi by its local mean and that might capture the second wall without a geometric search.
+
+I'm working out what the pillow-shaped edge lag would look like in ψ terms: if I normalize ψ by the regional thickness instead of the local mean, the ratio drops toward zero near a side wall, so the lag approaches half the thickness right at the edge.
+
+I'm comparing the edge lag under the current normalization with one that uses the regional thickness instead, since the ψ ratio would then fall toward zero near a side wall and give a lag of about half the thickness right at the edge. The present formula, though, divides by a local mean that also shrinks near side walls, so it can leave a mid-thickness node near an edge with almost no lag.
+
+I'm weighing whether to scale the edge correction by the regional thickness instead of the local mean, since a square duct would give a centre lag of about 0.115a, which I'd still need to offset by the mean. The open question is whether the mean subtraction should change near edges, because the constant slit-based term may not match the cross-section there.
+
+I'm now working out the edge-zone correction: the simulation front is a thickness-mean, so near a side wall the lag should be the local shape minus the constant slit mean. That gives a term built from ψ normalized by the regional thickness H, and I still need to settle what H should be.
+
+I'm now weighing a median-based regional thickness against a max-based one: the median gets pulled down near edges, since many nearby nodes are already thinned, while a max over nearby ball radii would recover the uneroded thickness. That maximal-ball definition is the one I'd lean toward.
+
+I'm weighing how to build a local thickness measure from maximal inscribed balls, so that the value at each point is the largest ball covering it and the edge thinning disappears. The cost of testing every boundary ball against the nodes inside it could grow quickly on a fine mesh.
+
+I'm weighing how to find the largest inscribed ball covering each point without testing every ball against every node. Checking all balls against all nodes gets expensive on a fine mesh, so I'm considering subsampling the balls, or querying only the nearest ball centers for each node, though that could miss large distant balls.
+
+I'm considering a fallback for points the ball covering misses, such as those near sharp edges where no inscribed ball reaches. One option is to take the nearest covered value, or to widen the acceptance radius of nearby balls by a factor of about 1.5.
+
+I'm weighing a simpler way to define the regional thickness for the edge correction: either the median of nearby wall-node thicknesses, or the largest inscribed ball covering each point. The ball-covering version avoids the edge thinning, but checking every ball against every node is costly on a fine mesh. The plan is to first test both candidates in a post-hoc experiment across all 13 parts, and see whether the edge-zone correction helps before optimizing the geometry.
+
+I'm going to test two versions of the edge-zone correction after the fact, both without the cbar factor in the denominator: one using the regional median thickness and one using the maximal-ball thickness. I'll check whether the narrow-channel cases shift too much.
+
+I'm weighing whether the edge-zone correction should use the maximal-ball thickness, which avoids the thinning near side walls, or the regional median. The ball approach is the cleaner definition, but testing every ball against every node gets costly on a fine mesh. I'll first compare the two candidates post hoc across all 13 parts, without the cbar factor in the denominator, to see whether the correction helps before optimizing the geometry.
+
+I'm now working out how to compute the maximal-ball thickness: each boundary node gives a ball centred inward along its normal, and I'd assign each nearby node the largest ball that covers it. Querying all the nodes inside each ball could produce tens of millions of pairs on the 19 mm cube, so I'm considering a random subsample of balls and parallel queries.
+
+I'm weighing how to find the largest ball covering each node without checking every ball against every node. One idea is to query the nearest ball centres per node, but in the edge zone of a thick block those nearest centres could all be small balls, so the large covering ball might be missed. Subsampling the centres to keep it tractable is the mitigation I'm considering.
+
+I'm trying an octave-based approach for the ball search: grouping the balls by radius into classes that halve in size, with a nearest-centre query per class so that large balls aren't crowded out by the many small ones near the edges. I'm also weighing whether the approximation is good enough, since a large covering ball might still be missed if it isn't among the nearest centres of its class.
+
+I'm settling on a nearest-centre search across ball-size classes with a factor-1.3 binning, so each node checks only a few candidate balls per class. A covering ball could occasionally be missed, but the resulting error should stay within about 1.3 times the true radius. Nodes still uncovered near sharp edges would get a second pass with a 1.45 inflated radius.
+
+I'm settling on the fallback for nodes the ball search misses: first a strict pass, then an inflated-radius pass for the uncovered ones, with the plain max of the local and regional thickness as the last resort. Next I'll compare the regional thickness against the ball-based one in the post-hoc test. The solver maps the adjusted time through the simulated front time and the scale factor, so the offset shifts all the outputs together, and I want to check that mean before trusting either candidate.
+
+I'm planning the post-hoc comparison across all 13 parts, checking a few variants of the edge-zone fallback: one keeps the regional thickness as a floor, one uses the ball-based thickness with that floor, and one uses only the ball-based value. I'll also try scaling the timing shift by a few constants.
+
+I'm planning to test the variants in the post-hoc run with the mapping scale applied, trying a few multipliers on the new shift to see which works best. I'll also apply the form-based reduction factor to the correction and write the preprocessing so it returns the ball data alongside the existing outputs.
+
+
+
+The edge-zone pillow lag change gives no real gain, so I'm ruling that out. One thing doesn't add up: the edge-node thickness in the Rand-Kante7 run looks smaller than hr, which probably means the boundary nodes are uncovered and fall back to the inflated H2 value at 1.45.
+
+Surface points near the edges of the slab only ever sit inside small balls, since a large ball tangent to top, bottom and side wall touches them at a single point. So the "largest containing ball" measure is thin at the boundary by construction, and the Hk result was flawed for edge nodes. The V1b trial didn't fully test the pillow idea, though the regional-median hr variant still gave a modest gain on the good set (1.194 → 1.164).
+
+I've already ruled out the pillow lag, and five of twelve analyses are used up. The weak parts show large errors in the middle of the fill across several parts, with signs that flip between early and late, which points to how the melt splits between competing paths. I want to look at the spatial maps of one worst-case part, 00010432, to see what the geometry is doing.
+
+I'm going to map the error clusters for the weakest part, 00010432, since its thick and thin masses seem to drive the big mid-fill errors. I'll look for connected regions where the error is consistently large and the same sign, and note for each one where it sits, how thick the material is, and how far it is from the gate.
+
+I'm reading the iteration-3 notes for the two parts where the solver seems to fill the thin strip directly from the gate too late and the thick body too early. That points to the solver favoring thick paths too much. But the earlier test with a stronger thick-path preference helped some parts and not others, so the pattern isn't uniform.
+
+I'm still weighing whether the solver over-favors thick paths, and one candidate is shear-thinning: low shear in thick regions would raise viscosity there and partly offset the h² advantage. The solver already includes a shear-rate dependent viscosity, and 00010789 improves even without it, so that mechanism alone doesn't explain the pattern.
+
+Shear thinning might be overdoing the feedback: slow regions get more viscous and stay slow. That would explain why 00010789 improves when the effect is removed, so I'm checking how the viscosity is evaluated at each element.
+
+The shear-thinning viscosity sets how strongly flow splits between thick and thin paths: the modeled power-law nonlinearity amplifies any thickness estimate error by roughly the fifth power, so the split is very sensitive to it. I'd like to know whether the solver's Cross-WLF viscosity reaches the Newtonian plateau at low shear rates, since that would cap the effect in the thick regions.
+
+I'm checking whether the Cross-WLF viscosity actually flattens to the Newtonian plateau at low shear, since that would limit how much shear thinning can amplify the flow split in the slow thick regions. I'm also confirming how the representative shear rate is taken per element, and that the half-step relaxation of the viscosity is not adding lag. I'll then come back to the 3D-versus-Hele-Shaw question for the thick channels.
+
+I'm working out how the flow in a chunky mass differs from the duct formula. Treating a cube-like region as a duct gives a small effective permeability, which would make it nearly inviscid next to the thin plates. Real Stokes flow through a thick body fed from a thin plate won't behave that way, so the Darcy mapping may be overstating the thick paths.
+
+I'm considering whether the thick masses fill early not because of their resistance, but because the melt simply goes where it has room: the flux into a thick mass is limited by the thin feeding plate upstream, so the mass acts as a sink that draws melt in quickly.
+
+I'm now weighing the thick mass as a sink that pulls melt in while the nearby plate stalls, which matches the solver's early fill of the mass and late fill of the plate. I'm also considering whether a slot-fed blob spreads with a pressure drop concentrated near the entrance, rather than behaving like a fully filled reservoir.
+
+I'm checking whether a thick blob filling from a thin slot behaves like a simple reservoir, treating the flow as 2D radial Stokes flow with a free surface at radius R. The velocity falls off as 1/r, and the viscous normal stress at the front sets the pressure there. That suggests the expansion model may overstate the resistance rather than understate it.
+
+I'm checking the expansion-loss estimate against a growing blob, and it comes out about half the fully filled Sampson value, so the entry resistance looks about right. Next I want to see whether the stepped thin-wall brake, which applies to walls under 2.7 mm, is hurting part 00010392 where the plate is around 3 mm.
+
+I'm checking whether the Stufen thin-wall brake is what's holding back the thin regions in 00010789, since those sit in the under-0.7 relative-thickness band where the factor drops to 0.6. Turning it off for that part should show whether it helps, though it was tuned on 50 parts for the average gain.
+
+Shear thinning seems to help very little across these parts, and it actually hurts 00010789 by about 0.6. Summed over the six weak parts, turning it off comes out roughly 0.6 better on average. That suggests the shear-rate and viscosity coupling may be wrong somewhere, or overestimated. I want to check what Moldflow does, where the Cross-WLF viscosity varies across the thickness with high shear at the walls and a higher viscosity in the core.
+
+I'm checking how the shear-rate formula feeds the viscosity, since the representative rate is tied to the wall shear stress and the viscosity it is meant to evaluate. Because that viscosity enters the shear rate itself, the update runs as a fixed-point iteration over time steps, and I want to see whether that loop converges to the right value or settles somewhere biased.
+
+I'm checking where the element-level pressure gradient comes from, since it feeds the shear rate and the viscosity. Near the front, partly filled elements use zero pressure at unfilled nodes, which seems fine. The worry is whether the Darcy-style viscosity that depends on the gradient creates a feedback loop that makes the flow hesitate.
+
+I'm weighing whether to run broader solver experiments on the five weak parts, since each run takes a few minutes and I have only a handful of calls left. Any variant would need to be checked against the good parts so it doesn't make them worse.
+
+I'm weighing a few solver variants for the weak parts, starting with whether the Stufen thin-wall factor still helps now that the earlier iterations are in place. Since that rule was tuned on the first 50 parts, removing it would be a simpler change if results hold up. Next I'd look at the gate region of 00010432, where the fill front runs behind Moldflow early on.
+
+I'm going to check the error clusters for part 00010432 next, since its gate-region fill looks similar to the other parts. Looking at that geometry alongside the 042, 392 and 789 patterns should help me decide which solver experiments are worth the remaining budget.
+
+I'm going to cluster the error regions for part 00010432 and 00010789, measuring distance from the gate, wall thickness, temperature, and mean error, before choosing which solver variants are worth the remaining runs. I also want to test whether the shear-thinning term misbehaves in thick, resolved regions, since the slit-flow shear-rate formula may not hold there.
+
+I'm checking whether the solver's thickness estimate could be the main source of error, since flow scales with a high power of thickness and even small errors compound. I'm also comparing the Darcy-style treatment of thick masses against true 3D Stokes flow and free-surface kinematics, which may be where the solver diverges most from Moldflow.
+
+Looking at how the solver's thickness estimate enters the flow: the ball-based thickness is right for slits and tapers, and the psi-based duct correction is clipped and smoothed, so for a plain slit it stays at one. I'm now checking whether the through-thickness resolution, with only one or two elements across a wall, could distort the pressure solve or the front advance. I expect it won't, since pressure is nearly constant across the thickness, but I want to rule it out before moving on to how the fill front is tracked through flux-based control volumes.
+
+I'm now testing whether the Cross viscosity sits in a transitional regime at typical shear rates of 100 to 1000 per second, since that affects how sensitive the flow is to the thickness exponent.
+
+I'm checking the effective power-law index at typical shear rates of 100 to 1000 per second, which comes out around 0.5 to 0.7, so the viscosity is moderately nonlinear there. Trying a thick-favouring flow exponent of +0.5 helps several parts, with part 091 improving the most, while a -0.5 exponent helps 789. The expansion-loss side of that trade-off is what I want to look at next.
+
+Checking the thick-region numbers: for 432 the thin and thick errors split in opposite directions, and I'll look at how the very thick band behaves.
+
+I'm checking whether part 432's large masses fill too late and its thin walls too early, since that pattern is the reverse of 392. I'm asking whether the gate feeding from a thin wall into thick masses is what triggers the expansion loss in the solver.
+
+I'm going to map the 432 fill over time at Moldflow's 10 to 50 percent marks, binning nodes by thickness class and comparing when each class fills in Moldflow versus the solver, to see whether the large masses lag.
+
+I'm going to map the 432 fill over time at Moldflow's 10 to 70 percent marks, then break the thick and thin masses into connected components and compare when each fills in Moldflow versus the solver. I'll run the same anatomy summary for 789 and 042, since their patterns were unchanged in the last two iterations.
+
+
+
+Errors cluster in two groups of about 9% of nodes each, one early and one late, sitting in adjacent regions with similar thickness, which suggests a flow split where one branch gets too much melt and the other too little.
+
+Now I'm checking part 432: the 3.4 mm wall sits early and the thick 7 mm mass sits late in the solver, and Moldflow favours the thick class more strongly than the solver does. For 042, the early cluster lies over the thick body, while the late one runs as a strip along the gate side.
+
+Now I'm looking at the gate location at the bottom face, near the edge. The melt enters normal to that face and into a thinner region, so it seems to feed the rail along x more than the solver does. The thicker body further out in y gets less of it.
+
+Now I'm looking at the thin walls in 789: the late ones at 1.6 and 1.9 mm are being slowed by the step-factor brake, since their relative thickness falls under the threshold. Without that brake, they would probably fill more like the solver expects.
+
+Now I'm weighing the 789 thin walls again: they're slowed by the step-factor brake, and without it they'd probably fill closer to the solver's pattern. The split may run in both directions across parts, with thick regions wanting more favour in some cases and thin walls in others, and I'm wondering whether shear-rate regime explains it.
+
+Now I'm running the numbers on flow rate and shear for the small part and the 432 masses, and I'm checking whether a power-law split would favour the thick path more as shear thinning increases.
+
+Now I'm considering whether the thin walls are under-resolved in the 3D mesh: with only a few elements across a 1.6 mm wall, the non-Newtonian velocity profile may be flattened, which would make the thick paths look more favoured in the solver than they should be.
+
+Now I'm looking at how a thin wall with only two elements across would be discretized: the velocity profile gets flattened, so the discrete flow comes out about 25% lower than the exact Newtonian result, and the non-Newtonian balance would be affected the same way.
+
+Thin walls with only one or two element layers across may be discretely stiffer than thick walls with more layers, so the mesh itself could be shaping the split. Since this is the same mesh Moldflow uses, that discretization error is effectively the reference I'm trying to match.
+
+I'm weighing whether mesh layer count is the hidden variable: regions with only a few element layers across their thickness may be numerically stiffer in Moldflow, so they fill later, which could be why the empirical step-factor brakes on thin walls seem to help.
+
+Now I'm working out the discretization error for a few element layers across a thin wall: with two layers the Newtonian flow comes out about 25% low, with three it's roughly 11% low, and I'm starting to tabulate the four-layer case.
+
+Checking whether the layer-count explanation accounts for the direction: with one or two element layers across a thin wall, the discrete flow comes out low, which should mean the thin late walls in 789 fill later than the solver predicts, the opposite of what the step-factor brake does.
+
+I'm noting that part 432's thick late cluster and its early 3.4 mm wall error run in the opposite direction to 912's thin early case, which doesn't fit a simple thick-versus-thin story. I'm now considering a mesh-based factor that scales flow with the number of element layers across a wall, something like 1 − 1/N², and I want to test it directly inside the solver.
+
+I'm checking whether a mesh-based factor like 1 − 1/N² could explain it: Moldflow's linear tets would make coarse thin walls numerically stiffer and underpredict their flow. That would mean thin walls with few element layers fill later than the analytic h²/12 solver predicts, and the idea would be tested by comparing the error against per-element layer count.
+
+I'm now testing whether the thin-wall braking factors could be a mesh artifact: with only one or two element layers across a thin wall, the discrete flow comes out low, so a factor like 1 − 1/N² might reproduce the empirical 0.6 and 0.8 brakes. The open question is what N the thin clusters in 789 actually have, so I'll compute the per-part layer counts before deciding which direction the correction should push.
+
+Now I'm checking the layer-count idea against the mesh itself: if the 789 thin cluster has about four layers across it, a 1 − 1/N² factor gives roughly 0.93 rather than the 0.6 brake, so the thin walls would be braked far less. For 432, the 3.4 mm wall would sit near four layers too, so I'd need its actual mesh size to see whether the same reasoning holds.
+
+Now I'm estimating the N-law factor for the 432 and 042 masses and walls, and the shear-thinning case may push the coarse-mesh effect further than the Newtonian numbers suggest.
+
+Now I'm working out the power-law version with only two element layers: with a single shear rate per half-wall, the discrete flow rate comes out as a ratio against the exact power-law result, and I'm setting up that comparison.
+
+Now I'm generalizing the same check to arbitrary layer counts N, working out the discrete flow for a power-law fluid with a 1D finite element setup and comparing it against the exact result.
+
+Now I'm working out the discrete flow for a power-law fluid with elementwise-constant shear rates, where each element's stress is set by its midpoint distance from the centerline, and I'm checking whether the trapezoidal sum for the flow rate reduces to an integral of the shear rate weighted by distance.
+
+I'm working out the midpoint-rule estimate for the power-law flow rate: with the shear rate scaling as y to the power 1/n, the discrete sum undershoots the exact integral because the integrand is convex. For a single interval on the half-gap, I'm comparing the midpoint value against the exact integral to get the ratio.
+
+Now I'm working through the midpoint-rule sums for odd layer counts, where the center element straddles the centerline, and checking how the ratio behaves as N grows.
+
+Now I'm checking the midpoint-rule ratios for the odd-layer case, where the center element has zero shear and the next interval sits at h/3: for p=2 that gives about 0.89, for p=3 about 0.79, and for p=4 about 0.66. Then I'm running the even-layer cases, N=2 at p=4 and N=4 with two intervals, to compare the same ratios.
+
+The discretization argument now looks like a real candidate: with only two or three element layers across a thin wall, a power-law fluid gets its flow rate underestimated by roughly 25–50%, and the penalty grows as the fluid shear-thins. Coarse, uniformly sized meshes would then make thin walls look slower in Moldflow than in my analytic solver, which is the direction the empirical brakes are correcting for. I still need the actual layer counts for the thin clusters in 789 and 432 before trusting that this explains the pattern.
+
+I'm now going to test whether the layer count N drives the error pattern rather than the relative thickness. Since the solver's braking steps seem to track thin walls, I'd check how many element layers each cluster actually has. Then I'd see whether thin walls with fine meshes are being over-braked.
+
+I'm checking whether the thin regions in parts 392 and 789 have many element layers, since the layer-count idea predicts they should, while 912, 432 and 042 should have only two or three. I'll also work out what share of each part's volume gets the braking factor, and then add a layer-dependent correction to the solver using the element size.
+
+I'm converting the layer count into an effective 1D count, with the tet height at about 0.816 times the edge length, which gives roughly 1.22·h/a layers and leaves one constant to calibrate. Then for the correction itself I'm writing the midpoint-rule error for the power-law integrand, starting from the usual 1/(24K²) term.
+
+I'm rechecking the midpoint-rule estimate: the relative underestimate comes to about p(p+1)/(6N²), which matches the exact results at p=2 and p=3 but drifts at p=4 for small N. A simpler positive form like 1/(1 + p(p+1)/(6N²)) would be easier to use, though it's noticeably less accurate at N=2.
+
+I'm weighing a couple of ways to keep the correction factor positive for thin walls with few layers: either clamp the quadratic form at a floor around 0.3, or blend it into a decaying form past the point where it would go negative.
+
+I'm now writing the local power-law index as a function of each element's viscosity relative to the zero-shear value, which gives the exponent p for each element. I'm considering clipping that ratio at one so the index stays valid, and settling the zero-shear viscosity at melt temperature for simplicity.
+
+I'm weighing whether to drop the empirical braking steps in favour of a layer-count correction, and I'd test that against the current solver on the weaker parts. I also want to see how Moldflow treats regions with only one element layer, since no-slip walls there would leave no real flow.
+
+I'm checking whether Moldflow's 3D mesher enforces a minimum number of element layers through the thickness, which would mean the layer count N isn't as small as the mesh size suggests.
+
+I'm checking whether the mesh has a layered structure through the thickness, since if Moldflow computed on a finer mesh with six or more layers, the discretization penalty would be small and uniform across parts.
+
+I'm checking the mesh layer count against the thickness: if the interior node depths cluster at regular fractions through the wall, that points to a six-layer Moldflow mesh. For the 12×12×1.8 mm part, an edge of about 0.31 mm gives roughly 5.7 layers, which fits. The thick 6.6 mm sections of part 042 look different, with an edge near 2.2 mm and only two or three layers, so I'm wondering whether the mesher thins out the layers in thick regions.
+
+I'm now trying to measure the layer count directly from the mesh rather than inferring it from element volume: for boundary nodes, I'd take the distance along the normal to the nearest interior neighbour as the first-layer thickness, and for interior nodes the distance to the nearest wall. Dividing the wall thickness by that first-layer spacing should give the local number of layers.
+
+I'm working out how to measure the layer count directly from the mesh: for boundary nodes, taking the distance to the nearest interior neighbour as the first-layer spacing, and dividing the wall thickness by it. Then I'd look at the distribution of that estimate across each part and compare it against the thickness classes and the error clusters, along with the edge-length measure I already have.
+
+
+
+The mesh layers seem to be a fixed pattern: about ten layers through the wall, set by the depth levels in the Moldflow export. But the elements are flat, with h/a around 3 to 6, so the element shape doesn't match the true layer count, and I'm checking how that plays out in thin regions and at the edges.
+
+The mesh-layer check came back clean: the layers hold at roughly ten through the wall, so the coarse-mesh stiffness idea is out. The solver's element-count measure does undercount the real layers because the tets are flat, but that only partly changes its weighting, so I'll leave it. Next I want to revisit the gate region and the rail-versus-body pattern at 042, where the left rail runs early.
+
+I'm weighing whether the thin-region and gate effects matter more than the global scaling, and noting that the solver's h/a measure is too coarse to control the form factor reliably. Then I'm looking at what separates the high-shear parts like 789 from the rest, since that regime seems to be where the thickness exponent sensitivity comes from.
+
+I'm checking whether shear heating could explain the 789 pattern: viscous heating near the walls where shear is high would lower viscosity there, favoring flow in the thin regions, which matches the thin-late behavior I'm seeing in the solver.
+
+I'm checking whether pressure effects could matter here. Compressibility would absorb some volume near the gate in high-pressure regions, but it would shift timing slightly rather than change the split between thick and thin flow. Then I'm wondering whether part 789's sensitivity to shear thinning comes from how Moldflow handles the full strain-rate invariant, including elongational components, compared with the in-plane shear the solver uses.
+
+I'm considering whether to run the Stufen-off test on 789, 392, 432, and maybe 912 and 042, since it would show whether the stepped-thickness correction still helps the weaker parts after the earlier iterations. The catch is that Stufen were tuned on the 50-part set, so any gain I see on these 13 may just be the average effect showing through.
+
+I'm checking the remaining thin-region parts against the Stufen correction: most of them still run early even with it active, and 789 is the one that runs late, which makes it the clear outlier.
+
+I'm noticing that thin regions run early almost everywhere, with a general bias of roughly one to two points on a fair share of nodes. The existing Stufen correction only covers walls under 2.7 mm, and my contraction-loss test helped one part but not another. I'm starting to suspect a thin rib attached to a thicker wall lags the main front more in Moldflow than in the solver, depending on the conductivity ratio.
+
+I'm looking at whether the rib's root geometry could explain the early entry in thin regions, since the solver inflates element thickness near the root and short ribs could fill quickly as a result. The smoothing of the correction field over the nearby thickness may be adding to that effect.
+
+I'm considering whether thin-region bias could be fixed more generally by extending the Stufen correction beyond its current 2.7 mm wall limit, and I'm planning to test that empirically since reasoning alone isn't resolving it.
+
+I'm asking whether those thin regions in the thick-walled parts, like 483 where a large share of nodes sit well below the regional median thickness, are driving the early bias, since the Stufen correction is switched off there by the 2.7 mm limit. The removed cap might be worth testing empirically, though the earlier restriction may have been tuned for a reason I'd need to check.
+
+I'm suspecting the "thin region" class is mostly edge zones rather than ribs, since the regional median drops near edges and my hr measure gets eroded there too. That means the pillow test using hr may have been misleading, and I'd need an un-eroded thickness to judge it properly. For part 483, where 39% of nodes fall into that class, an edge-zone effect alone could account for the roughly −1.9 error.
+
+I'm working out whether the thin-region early bias comes from the edge zones rather than ribs, since those zones drag the regional median thickness down. To test this properly I'd need an un-eroded thickness field, and the inflated ball-covering thickness is the candidate, where each boundary node's ball covers nearby points out to about √2 times its radius.
+
+I'm weighing the thick-wall case, where a boundary ball's inflated radius reaches a little into an adjacent thin rib and makes the rib root look thicker than it is. With the root lag scaling as roughly half the inflated thickness minus the base offset, that over-reach could be a meaningful source of the early bias.
+
+I'm planning a post-hoc test where the thickness field is inflated from boundary balls, with the inflation factor varied between 1.45 and 1.75. I'd run it on the same 13-part set, using the max of that inflated thickness squared in the lag formula, and I still need to decide how to handle the mean subtraction.
+
+I'm setting up a post-hoc test where the thickness field comes from inflated boundary balls, varying the inflation factor between 1.45 and 1.75. I'll run it on the same 13 parts, check for a consistent gain especially on 483, 788, 765, 017 and 464, and record the thin-class error after correction.
+
+
+
+I've confirmed the inflated-ball H approach overshoots, with median Ha/hr values around 1.4–1.55, since inflation pushes thick balls into thin regions. The results are mixed with no general gain, so the pillow-lag idea doesn't hold up in these forms. I'm now setting aside post-hoc lag approaches entirely, including the edge and corner-zone lag correction I'd computed three variants of afterward.
+
+I'm now weighing the remaining candidates by actual runs: toggling the steps off, removing the strand lock, and varying the C factor, which keeps the gain at 0.9 and 1.5. I'm focusing on part 432, since its thick mass sits right beside the gate and the solver spreads melt too much into the thin wall, so the expansion loss there is the thing to check.
+
+I'm working through why part 432 stays unchanged: the expansion brake on entering the thick mass should slow the melt there, but near the gate the bubble sets the expansion factor to its full height, which would explain why the earlier runs showed no change.
+
+Now I'm working out why the expansion term leaves the junction unchanged. The melt has to travel through the thin gate wall before it reaches the thick mass, and the solver's flow split may be sending too much of it into the 3.4 mm wall instead.
+
+I'm reasoning about the gate: if the mass lies straight below the gate surface, the melt should flow directly into it, but the solver's thin-wall model may treat the gate as a 2.2–2.8 mm region when it's really the edge zone of a thick mass, which would starve the mass and push flow into the 3.4 mm wall.
+
+I'm checking whether the edge zones of thick masses get low conductivity from the ball thickness, since the side-wall correction already accounts for drag, so the edge effect may be counted twice in part 432's solver.
+
+I'm working out how the edge zones are conductance-weighted: near a side wall the local ball thickness shrinks to about twice the distance from the wall, and that reduced thickness feeds into a smoothed correction factor for the conductivity.
+
+I'm checking the smoothing step: the corrected conductivity over the neighborhood comes out as the averaged drag term, redistributed by the local edge thickness, so the total stays consistent with the original integral.
+
+I'm checking whether the conductivity near the gate is low in every direction: the neighborhood averages a small ψ near the surface, which would also throttle flow headed inward toward the mass core.
+
+I'm checking whether the mass is late because of the gate geometry or because the far part of the mass fills last. The late cluster sits about 17.6 mm from the gate, while the early wall cluster sits at the 3.4 mm wall, so I'm comparing where each cluster is located relative to the gate.
+
+I'm checking whether the early cluster at the 3.4 mm hr is really a thinner shell around the mass, since its extent and center line up with the mass itself, which would make it a surface zone rather than a separate wall.
+
+I'm weighing whether the mass fills late because the melt penetrates it deeply and quickly, as in the Moldflow results, while the surrounding walls fill at the same time in my solver. That pattern matches the earlier cube case, where removing the lock made part 432 worse. With only four analyses left, I'm looking for a modest, reliable improvement rather than a large change.
+
+I'm considering which of the remaining options to try, and I'm leaning toward a resolution-weight change: the mesh seems to carry around ten layers in every wall, so treating all regions as fully resolved would match that. Earlier, removing the form factor made all six weak parts worse, which fits with the form factor only helping where the mesh is coarse.
+
+I'm considering whether the form factor should apply fully everywhere rather than only partly, since it helped all six weak parts when it was on. Lowering the ramp start would switch it on in every region, which seems consistent with the mesh carrying roughly ten layers through each wall even where the height-to-edge ratio reads lower.
+
+I'm considering whether the layer count should come from the element's actual thickness-direction extent instead of h/a, since the meshes seem to carry about ten layers everywhere. That would mean changing the form factor, the zone weighting, and the stream weighting together, and the ramp thresholds would need rethinking too.
+
+I'm planning a scaled-down experiment by halving the layer thresholds, which effectively doubles the layer count so every region counts as resolved. That would touch the form factor, zone weighting, and stream weighting together. Timing estimates from earlier runs put five weak-part runs at roughly 250 seconds, though that's a rough guess.
+
+I'm weighing how to spend the last four analyses: the weak-part runs cost about 340 seconds and the good-part runs about 468, so a full check of one variant on all 13 parts takes two calls. I'm leaning toward testing two variants on a subset of weak parts and verifying on the good parts with one call, keeping one spare, though skipping the good-part check and accepting the rejection risk is also on the table.
+
+I'm weighing whether to test the layer-count variant on the weak parts, since full form-factor weight seems to help everywhere and halving the layer thresholds would apply it in every region at once. Each variant costs roughly 200 seconds on the weak set, so I could afford two variants plus one verification pass on the good parts.
+
+I'm weighing whether the form factor's partial weighting explains the gains seen so far. Removing it hurt every weak part, so pushing it to full strength everywhere might help more, though that would also change how the zone and strand weights respond. The strand term in particular could become too strong for part 912, which was tuned around the current weights.
+
+I'm weighing the two variants for the last analyses: halving the layer thresholds versus switching off the step correction. Half-thickness ratios for the weak parts suggest most walls are only partly resolved, so the layer change would matter mainly for 432, 392, and 042, while 912 and 789 are already near fully resolved. Turning the steps off would likely help 789 but hurt 432, whose thin class is already filling early.
+
+I'm weighing a variant that changes the layer-count thresholds, since h/a seems to underestimate the true number of layers in these flat-tet meshes. Rather than just halving the constants, I'm considering a per-element measure of thickness-direction extent, which would track the real layer count more faithfully.
+
+I'm weighing a different way to measure layers: instead of using the edge length of a regular tetrahedron of equal volume, I'm considering the tet's actual extent across the wall. The direction of the gradient is unreliable near mid-thickness, though, so I'm also looking at the smallest altitude of each tet as a direction-free flatness measure.
+
+I'm settling on an altitude-based layer measure: instead of the edge length, I'd use each tetrahedron's smallest altitude, which can be read from the shape-function gradients. That gives a direction-free flatness value that matches the old measure for regular tets but counts more layers in flat ones.
+
+I'm now thinking about applying the altitude-based layer measure in the three places it matters: the form factor, the zone weighting, and the stream weighting. The form factor function doesn't have the shape-function gradients, so I'd need to pass the layer measure in as an optional argument. For a quick sandbox test, I could first swap the cube-root volume expressions directly in the variant.
+
+I'm considering how to check the altitude-based layer measure in the sandbox: I'd need a switch in the working copy, and I'm unsure whether daten.code() returns the current edits or an earlier saved state, so I'll confirm that after applying the change.
+
+I'm checking that the layer-count switch is actually in the source before running the variants, and I'm sanity-checking how the new layer numbers would compare to the old ones across the parts. If walls come out around 8–12 layers, the form factor would be fully active in regular wall regions, though thin and edge zones would stay weaker. That would make walls low-conductivity and the core high, so the front runs through the core and the wall nodes fill later through cross-flow. The fountain correction would then need to be reduced, which matches how the combination was tuned in Round 6.
+
+I'm deciding to try the layer-count variant with a per-element altitude measure, and I'm weighing whether to run it on a subset of the weak parts alongside the stair-step-off variant, since the combined runs may push the time budget.
+
+Now I'm adding the layer-height switch as a constant, then computing a per-element layer length from the shape-function gradients.
+
+Still writing the layer-height code...
+
+Still writing the layer-height code...
+
+Still writing the layer-measure code...
+
+Still writing the layer-measure code...
+
+Still writing the edit patterns...
+
+Still writing the layer-measure helper...
+
+Still writing the layer-measure helper...
+
+Still writing the layer-measure helper...
+
+Now I'm working out where the altitude-based layer measure plugs in: the solver computes it once, and then the form-factor and zone helpers and the stream block each pick it up.
+
+
+
+Next I'm checking whether daten.code() hands back the working copy, using an assert. Then I'll run variant A with Lagen on for parts 432, 789, 042 and 392, and variant B with Stufen and Lagen both off for 789. I'm also adding a quick N_old versus N_new percentile calculation for all four parts.
+
+I'm settling the run order so the most important tests go first, since a timeout would cost everything else anyway. The four parts with Lagen on come to about 285 seconds, and adding variant B on 789 brings it to roughly 342 seconds. Lagen might push the cost up, but I think the margin is fine, so I'll keep B at the end.
+
+
+
+I'm checking the layer variant: it comes out essentially neutral, with a mean change of about −0.005, so it doesn't clear the acceptance threshold. Layer count still looks like the thing that matters, since the median N_new sits around 8.7–10.5. Now I'm turning to the "stufen off" run for 789, where the score goes from 2.51 down to 2.25.
+
+Three analyses remain, so I'm weighing whether to test Stufen off across the other parts, which would be costly but would show whether 789's gain holds elsewhere. I suspect 789 improves while the others get worse, since the rule seems tuned for typical parts. The thin 1.6–1.9 mm walls there are only "relatively" thin against a 2.53 mm median, so the braking applies across their whole area rather than only where flow actually contracts from thick into thin.
+
+The 789 part seems to brake thin walls that the flow enters straight from the gate, with the thick regions left alone. That suggests the Stufen compensation only makes sense where flow actually contracts from thick into thin, so I'm considering a rule that applies the brake only when a thin region is entered from a thicker one, using the dynamic contraction memory to decide.
+
+I'm considering whether a thin region only gets braked when the flow enters it from a thicker region, since that would be the physical contraction case. If the thin wall sits right at the gate, there is no upstream thickness to contract from, so the brake would not apply there. I'm trying to work out why the solver might put too much resistance on thick regions, which would shift the pressure at a rib's entrance.
+
+I'm wondering whether the solver puts too much resistance on thick regions, which would explain why the thin-wall brake helps one part and hurts others. Since the per-part results are so mixed and I have only three analyses left, I'm weighing which single test would be the most useful for the next iterations, ideally one that also yields a gain now.
+
+I'm weighing a rule that applies the Stufen brake only when the flow has come from a thicker region, tracking the upstream thickness with a slowly decaying memory. That would spare thin walls at the gate, which is where 789 seems to be hurt, while leaving the current behavior intact wherever thin regions are fed from thick ones.
+
+I'm weighing whether to drop the dynamic contraction idea in favour of something simpler, since tying the brake to the gate region's thickness instead of the median looks like a hack on a hack. Three analyses remain, so I'm considering whether to accept that this iteration yields no gain and plan around that.
+
+I'm considering whether a single rule could keep the Stufen brake where flow actually contracts from thick into thin, while leaving thin walls near the gate alone, since that might explain why 789 gets worse with it.
+
+I'm considering a memory of upstream thickness that doesn't decay, so a thin region entered from a thick one keeps that context, and I'm checking whether that would let the Stufen brake apply only where a contraction actually happens.
+
+I'm working out the weighting for the Stufen factor: each node gets a weight from how much thicker its remembered upstream thickness is than its local thickness, averaged over the filled nodes. Then I'm checking whether this would change anything for typical parts, where thin ribs fed from the nominal wall would get only a small or no brake.
+
+I'm settling on a ramp for the brake weight, running from a memory-to-thickness ratio of 1.0 up to 1.2, so that the current Stufen behavior is kept almost intact for the usual case. The 1.2 bound is the existing constant for the thickness below which no strand forms.
+
+I'm weighing a version where the brake depends on the upstream thickness instead of the part's median: thin regions fed from a thicker one get slowed, and those at median thickness with a thick feed get slowed too. That would explain the 789 result while leaving typical thin ribs unchanged.
+
+I'm settling on option (2): keep the static Stufen class but only apply the brake where the flow has not come from a thicker region. That should leave 789's gate-fed thin walls alone while changing little elsewhere, though it remains unclear whether the gain generalizes beyond this one part.
+
+I'm checking whether the brake should apply only where the flow has actually contracted from a thicker region, which would keep it off the gate-fed walls. For 017, the gate sits in a moderately thin area, so under that condition the brake at the gate would drop out, and its thin-class results (about −1.0 overall, −1.3 for the thicker-rib subset) would be the thing to compare against.
+
+I'm checking the thin-wall brake on 464, where the gate region sits at a relative thickness of 0.5 and so gets braked now, and asking what happens to that gate region if the brake only applies after a contraction from thicker material. I'll test 464, 017, 789 and the parts 432, 873 and 788 together, since the gate-region effect could reach beyond 464 itself. I'm also starting to sketch a memory of upstream thickness, where a node takes the larger of its own thickness and the average memory of its already-filled neighbours, but I haven't settled how that averaging behaves yet.
+
+I'm settling on a memory of upstream thickness built from the regional median rather than the per-node thickness, since the per-node values dip near the edges and would make the ratio look inflated even in uniform walls. Using the regional value should keep the edge effects from triggering the brake where it doesn't belong.
+
+I'm checking whether the memory should keep growing without decay, since that would leave every downstream region looking thick relative to its memory. Combining the dynamic condition with the static Stufen class should limit the brake to thin regions that were never fed from thicker material, and I'm wondering whether a thick boss at the gate would make this identical to the current rule everywhere.
+
+I'm settling on a ramp for the brake weight, w = clip((m/hr − 1)/(1/0.85 − 1), 0, 1), so that it reaches full strength only when upstream thickness exceeds the same relative threshold the static rule already uses, which keeps this from needing a new constant. I'm also noting that the loop implementation is still open.
+
+Still working through the brake weighting in code form, where the per-element factor mixes in an upstream-memory term and averages it over the filled nodes.
+
+I'm setting the initial memory of upstream thickness to the regional median, and when a new node fills I take the larger of its regional thickness and the mean memory of its already-filled neighbours. A gate on a locally thicker spot would make every downstream wall count as entered from thicker material, so the behaviour would stay the same as now. I have three analyses left, so I plan to implement this version in the working copy first and decide afterwards whether to keep the neutral layer-count change.
+
+I'm planning the remaining runs: first the main X variant on 789, 464, 017, 788, 873 and 432, with the layer-height switch kept off since it measured neutral. Then I'll run the last few parts, skipping those where the static Stufen factor is already 1 everywhere.
+
+I'm weighing whether the brake should depend on how the flow reached each region, and I'm checking whether a thin wall fed from a thicker one actually differs from the gate-fed walls on 789 before committing to that version. I'm also working out the weighting ramp and the memory update so the implementation can be finished, then I'll plan the last runs around the parts where the static Stufen factor is active at all.
+
+I'm adding an iteration-4 switch so the brake only applies behind a contraction, and I'm setting up the upstream-thickness memory. It starts from the regional median and is only prepared when the static Stufen factor is actually below one somewhere.
+
+Still writing the update for the upstream-thickness memory...
+
+Still writing the upstream-memory update...
+
+Checking how the memory behaves at a thick-to-thin junction: the first thin node next to thick material takes the thick value, and later thin nodes inherit that through their filled neighbours, so the brake should stay off once the flow has come from thicker walls. I also want to see what happens at the gate on 789, where the thin wall there starts at a lower thickness.
+
+The gate cluster at thickness 1.6 sits just under a 1.19 ratio against the upstream 1.9, which is still above the brake threshold of about 1.176, so it would stay braked. That's a problem: the release wouldn't reach the thin cluster I was hoping to free. A threshold in the 1.2–1.5 range, the same ramp the "clearly thicker" constants already use, would let that cluster through, so I'm weighing whether to use it here.
+
+I'm checking whether a brake threshold in the 1.2–1.5 range would release the gate cluster on 789, and how many nodes in the mid-thickness class would be affected on parts like 788.
+
+I'm weighing a "max" combination of the static Stufen factor and a dynamic one based on the ratio of local thickness to upstream memory, so the brake is never stronger than the contraction justifies. In typical walls where the two agree, nothing changes, but a thin cluster on 789 with a ratio of about 0.84 would land in the milder class.
+
+I'm now weighing a combined factor: the static Stufen value, capped by a dynamic one based on local thickness relative to the upstream memory, so the brake is never stronger than the contraction justifies. On 789 this would move the thin cluster from the strong class to the milder one and leave the gate region at full strength.
+
+Weighing the brake change against the acceptance bar: the mean gain would be around −0.026, which clears the 0.01 margin, but it rests on one part (789). I'm also wondering whether the static Stufen calibration on the 50 parts already covered thin gate regions like this, since that would argue against changing it now.
+
+I'm going to run the brake variant across all 13 parts as the main experiment, since that gives the full picture, and use the remaining analyses to check the implementation on a few parts first.
+
+Writing the brake-factor code...
+
+I'm checking whether taking the larger of the two factors keeps the brake from ever being stronger than the contraction justifies. The upstream-thickness memory could still be too persistent, since a single thicker spot anywhere on the path would make the wall look entered from thicker material.
+
+Now I'm setting the layer-height switch off and turning to the code edits for the upstream-thickness rule.
+
+
+
+I'm confirming that the two edits I made are unique matches and that their indentation lines up, and both checks pass. Next I'm running the test on the values 789, 464, 017, and 788.
+
+I'm going to include 873 and 432 as well, and for all 13 parts I'll compute the share of volume with stufen_e below 1 and the heart rate at the gate and median. That will take roughly 345 seconds in total.
+
+
+
+I'm checking the results for X: the 789 dropped from 2.51 to 2.42, while the others moved only slightly. The remaining items are small in volume, so I expect the weak mean to land just above the threshold.
+
+I'm weighing whether the sensitive 912 part could shift, since its code path matches the stairs case and only differs at the boundaries where the fd estimate changes. The gain looks small, and the evidence so far is mixed, so the net effect on unseen parts is unclear and may be close to zero.
+
+I'm considering whether to test turning off the Stufen rule entirely. It did 789 no good, and I'd like to know if dropping it would be neutral on the other parts, which would make it the simpler choice.
+
+I'm going to turn off the Stufen rule on its own, with the other toggle irrelevant in that setting, to see how the other parts respond.
+
+
+
+Stufen-off runs came out worse almost everywhere, with 789 the lone exception, and 912 jumped by +1.18 when it was removed. So the Stufen still looks necessary, and 912 seems very sensitive to it in the thin 1.85 mm regions, which are only about 6.1% of its volume. That suggests 912's behavior depends on the brake specifically where thin sections attach to the cube and bar.
+
+Now I'm weighing whether to spend the last analysis verifying the X variant on 912, 392, and 042, since 912 has proven sensitive to the brake. If 912 comes out unchanged, the expected mean lands just under the acceptance threshold, so the result is marginal but probably still a win.
+
+I'm considering whether the brake should scale with how sharply the section contracts, and whether thick-walled parts upstream might need it too, since the thin regions there also seem to lose a couple of points early on.
+
+I'm considering whether to run the variant without the H_MAX restriction on the dynamic rule, on parts 483, 765, 912, and 042, instead of verifying X on 912, 392, and 042 with my last analysis. If I skip the verification, an X miss still tells me something useful for the next iteration.
+
+I'm sketching X3 next: the same brake factor, but driven by the upstream-relative thickness with no wall-thickness cutoff, applied where the static rule would leave a section unbraked. The risk is on 392, 806, and 361, which I haven't tested this way; 361 has a large share of thin nodes, so the new braking could shift it by several tenths.
+
+I'm settling on the final check: re-running the X variant on parts 912, 392, and 042 with my last analysis, since 912 has been so sensitive to the brake. If 912 holds steady, the expected gain is thin but still above the acceptance bar.
+
+I'm weighing whether to run the last check on 912 before deciding, since it's been the most sensitive part to the brake, and I'm leaning toward running it.
+
+
+
+The edit results are in: 912 is unchanged, 392 dropped by 0.01, and 042 and 483 stayed at zero. Weighting the five weak-part scores gives a mean of 2.992 against a baseline of 3.012, so that's a drop of 0.02, which misses the threshold of at least 0.01 better. The good parts gained a maximum of 0.03, though. Next I'll look over the edited segments again to confirm they actually ran correctly.
+
